@@ -15,6 +15,7 @@
 
 *****************************************************************************************************************************************************/
 #include "Audio.h"
+#include <strings.h>
 #include "aac_decoder/aac_decoder.h"
 #include "flac_decoder/flac_decoder.h"
 #include "mp3_decoder/mp3_decoder.h"
@@ -22,6 +23,18 @@
 #include "psram_unique_ptr.hpp"
 #include "vorbis_decoder/vorbis_decoder.h"
 #include "wav_decoder/wav_decoder.h"
+
+namespace {
+// Some Connect Media streams trigger decoder restarts when ICY metadata is
+// requested. Keep the workaround limited to this domain and its subdomains.
+bool isConnectMediaHost(const char* host) {
+    if (!host) return false;
+    constexpr char domain[] = "connectmedia.hu";
+    const size_t len = strlen(host), domainLen = sizeof(domain) - 1;
+    return len >= domainLen && strcasecmp(host + len - domainLen, domain) == 0 &&
+           (len == domainLen || host[len - domainLen - 1] == '.');
+}
+}
 
 // constants
 constexpr size_t m_frameSizeWav = 4096;
@@ -766,7 +779,7 @@ bool Audio::connecttohost(const char* host, const char* user, const char* pwd) {
     rqh.assignf("GET /{}", path);
     rqh.append(" HTTP/1.1\r\n");
     rqh.appendf("Host: {}\r\n", rqh_host);
-    rqh.append("Icy-MetaData:1\r\n");
+    rqh.append(isConnectMediaHost(hwoe.c_get()) ? "Icy-MetaData:0\r\n" : "Icy-MetaData:1\r\n");
     rqh.append("Pragma: no-cache\r\n");
     rqh.append("Cache-Control: no-cache\r\n");
     rqh.append("Range: bytes=0-\r\n");
@@ -884,7 +897,7 @@ bool Audio::httpPrint(const char* host) {
     rqh.assignf("GET /{}", path);
     rqh.append(" HTTP/1.1\r\n");
     rqh.appendf("Host: {}\r\n", rqh_host);
-    if (!m_f_tts) rqh.append("Icy-MetaData:1\r\n");
+    if (!m_f_tts) rqh.append(isConnectMediaHost(hwoe.c_get()) ? "Icy-MetaData:0\r\n" : "Icy-MetaData:1\r\n");
     rqh.append(m_f_tts ? "Accept: audio/mpeg,*/*;q=0.8\r\n" : "Accept:*/*\r\n");
     rqh.append("User-Agent: VLC/3.0.21 LibVLC/3.0.21 AppleWebKit/537.36 (KHTML, like Gecko)\r\n");
     rqh.append("Accept-Encoding: identity;q=1,*;q=0\r\n");
