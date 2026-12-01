@@ -13,6 +13,7 @@ Code active = kDefault;
 const char* const codes[] = {"hu", "en", "de", "pl"};
 const char* const messages[][4] = {
   {"HANGERŐ", "VOLUME", "LAUTSTÄRKE", "GŁOŚNOŚĆ"},
+  {"FÉNYERŐ", "BRIGHTNESS", "HELLIGKEIT", "JASNOŚĆ"},
   {"KEDV", "FAV", "FAVOR", "ULUB"},
   {"HAZAI", "DOMESTIC", "INLÄNDISCH", "KRAJOWE"},
   {"VEGYES", "MIXED", "GEMISCHT", "RÓŻNE"},
