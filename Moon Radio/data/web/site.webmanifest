@@ -3,10 +3,10 @@
   "short_name": "Moon Radio",
   "icons": [
     {
-      "src": "/web/favicon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "src": "/web/favicon.png",
+      "sizes": "100x82",
+      "type": "image/png",
+      "purpose": "any"
     }
   ],
   "start_url": "/",
