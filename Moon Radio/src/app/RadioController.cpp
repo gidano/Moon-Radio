@@ -5,6 +5,7 @@
 
 #include <Preferences.h>
 #include <esp_system.h>
+#include <esp_sntp.h>
 #include <time.h>
 
 #include "../network/TlsMemory.h"
@@ -24,6 +25,7 @@ constexpr uint32_t kVuUpdateMs = 67;
 constexpr uint32_t kUiUpdateMs = 500;
 constexpr uint32_t kVuUpdateMs = 80;
 #endif
+constexpr uint32_t kNtpSyncIntervalMs = 30UL * 60UL * 1000UL;
 constexpr uint32_t kConnectRetryMs = 10000;
 constexpr uint32_t kArtworkServiceMs = 250;
 constexpr uint32_t kMetadataServiceMs = 1000;
@@ -38,7 +40,7 @@ constexpr uint32_t kStreamRecoveryCooldownMs = 30000;
 // így nem marad belső memória nélkül a kézfogás alatt.  Ha a stream nem
 // indul el, legfeljebb a második értékig várunk.
 constexpr uint32_t kBackgroundAfterStreamReadyMs = 3000;
-constexpr uint32_t kBootLogoMinimumMs = 3000;
+constexpr uint32_t kBootLogoMinimumMs = 5000;
 constexpr uint32_t kBackgroundMaxHoldMs = 15000;
 // A dekóder saját "slow stream" jelzése után ennyi ideig nem indul új
 // borítóhálózat. Ez nem változtatja meg a borító indítási RAM- vagy
@@ -168,6 +170,7 @@ bool RadioController::begin() {
       .next = nextAction,
       .adjustVolume = adjustVolumeAction,
       .setVolume = setVolumeAction,
+      .setBrightness = setBrightnessAction,
       .stationCount = stationCountAction,
       .stationName = stationNameAction,
       .stationUrl = stationUrlAction,
@@ -215,6 +218,7 @@ bool RadioController::begin() {
       .stationLongPress = stationLongPressAction,
       .volumeDown = volumeDownAction,
       .volumeUp = volumeUpAction,
+      .activity = [](void* context) { static_cast<RadioController*>(context)->display_.inputActivity(); },
   };
   input_.begin(inputActions);
   stationStore_.load();
@@ -279,7 +283,7 @@ bool RadioController::begin() {
   if (currentIndex_ >= stationStore_.count()) currentIndex_ = 0;
   audio_.begin(volume_);
   weather_.begin(weatherConfig);
-  // A bootlogó kb. 3 mp-ig látszik: a Wi-Fi-kapcsolódás alatt is lejár, és
+  // A bootlogó kb. 5 mp-ig látszik: a Wi-Fi-kapcsolódás alatt is lejár, és
   // a rádióképernyő átveszi a helyét.
   wifiManager_.setWaitHook(startupWaitHook, this);
   wifiManager_.begin();
@@ -298,7 +302,7 @@ bool RadioController::begin() {
     // bootlogót nem kell mesterségesen kitartani.
     connectCurrentStation();
   }
-  // Ha minden gyorsabban elkészült, a bootlogó a 3 mp végéig marad (a
+  // Ha minden gyorsabban elkészült, a bootlogó az 5 mp végéig marad (a
   // lejátszás közben már indul).
   while (display_.bootLogoVisible() &&
          millis() - bootLogoShownAt_ < kBootLogoMinimumMs) {
@@ -307,6 +311,7 @@ bool RadioController::begin() {
   }
   display_.finishStartupBootLogo();
   refreshDisplay(true);
+  display_.completeStartup();
   display_.loop();
   initialized_ = true;
   return true;
@@ -336,6 +341,8 @@ void RadioController::loop() {
         max(maximumLoopGap_, loopStartedAt - previousLoopAt_);
   }
   previousLoopAt_ = loopStartedAt;
+
+  display_.setPlaybackActive(audio_.running() && !audio_.paused());
 
   // Do not let a slow audio service pass postpone the visual clock.  levels()
   // returns AudioSpectrum's already-published, lock-protected snapshot, so
@@ -465,6 +472,7 @@ void RadioController::loop() {
   }
 
   if (!sdMode_ && !dlnaMode_ && connectRetryPending_ && wifiConnected &&
+      !clockTtsActive_ && !clockTtsFadingDown_ && !clockTtsFadingUp_ &&
       static_cast<int32_t>(now - nextConnectRetryAt_) >= 0) {
     connectRetryPending_ = false;
     Serial.println("[radio] M3U kapcsolat ujraprobalasa");
@@ -477,6 +485,13 @@ void RadioController::loop() {
     preferences.putUChar("volume", volume_);
     preferences.end();
     volumeSavePending_ = false;
+  }
+  if (brightnessSavePending_ && now - brightnessChangedAt_ >= 1000) {
+    Preferences preferences;
+    preferences.begin("lvgl-radio", false);
+    preferences.putUChar("brightness", display_.brightness());
+    preferences.end();
+    brightnessSavePending_ = false;
   }
   if (now - lastUiUpdate_ >= kUiUpdateMs) {
     refreshDisplay(true);
@@ -678,11 +693,10 @@ void RadioController::setVolume(uint8_t value) {
 uint8_t RadioController::volume() const { return volume_; }
 
 void RadioController::setBrightness(uint8_t value) {
+  if (display_.brightness() == value) return;
   display_.setBrightness(value);
-  Preferences preferences;
-  preferences.begin("lvgl-radio", false);
-  preferences.putUChar("brightness", value);
-  preferences.end();
+  brightnessChangedAt_ = millis();
+  brightnessSavePending_ = true;
 }
 
 uint8_t RadioController::brightness() const {
@@ -913,7 +927,20 @@ bool RadioController::setClockTtsConfig(ClockTtsConfig config) {
   config.quietToMinutes %= 24 * 60;
 
   clockTts_ = config;
-  if (!clockTts_.enabled) resetClockTtsPlayback(true);
+  if (!clockTts_.enabled && clockTtsActive_) {
+    const bool resume = clockTtsResumeAfter_ && currentIndex_ == clockTtsSavedStation_;
+    if (resume) {
+      audio_.stop();
+      audio_.consumeEndOfFile();
+    } else {
+      audio_.stopAndKeepPaused();
+      connectRetryPending_ = false;
+    }
+    resetClockTtsPlayback(true);
+    if (resume && (sdMode_ || wifiManager_.connected())) connectCurrentStation();
+  } else if (!clockTts_.enabled) {
+    resetClockTtsPlayback(true);
+  }
 
   Preferences preferences;
   preferences.begin("lvgl-radio", false);
@@ -984,6 +1011,9 @@ void RadioController::applyTimezone() {
     // A configTime(0, 0, ...) UTC-re állíthatja vissza a TZ környezetet.
     // A configTzTime egyszerre indítja az NTP-t és tartja meg a mentett
     // POSIX időzóna-/nyáriidő-szabályt.
+    // Set this before configTzTime starts (or restarts) SNTP, so the first
+    // scheduled refresh already uses the requested interval.
+    esp_sntp_set_sync_interval(kNtpSyncIntervalMs);
     configTzTime(timezone_.c_str(), "pool.ntp.org", "time.nist.gov");
   }
   Serial.printf("[time] TZ=%s\n", timezone_.c_str());
@@ -1112,6 +1142,10 @@ void RadioController::adjustVolumeAction(void* context, int8_t delta) {
 
 void RadioController::setVolumeAction(void* context, uint8_t value) {
   static_cast<RadioController*>(context)->setVolume(value);
+}
+
+void RadioController::setBrightnessAction(void* context, uint8_t value) {
+  static_cast<RadioController*>(context)->setBrightness(value);
 }
 
 size_t RadioController::stationCountAction(void* context) {
@@ -1389,7 +1423,7 @@ void RadioController::processClockTts(uint32_t now) {
   if ((!clockTts_.enabled && !clockTtsActive_ && !clockTtsFadingDown_ &&
        !clockTtsFadingUp_) ||
       fsMaintenance_ || backgroundUploadMode_ ||
-      !wifiManager_.connected()) {
+      (!wifiManager_.connected() && !clockTtsActive_)) {
     return;
   }
 
@@ -1418,15 +1452,15 @@ void RadioController::processClockTts(uint32_t now) {
                                                      clockTts_.language);
       const String language =
           hasPending ? clockTtsPendingLanguage_ : clockTts_.language;
-      const bool resumeAfter =
-          hasPending ? clockTtsPendingResumeAfter_ : true;
+      const bool resumeAfter = (hasPending ? clockTtsPendingResumeAfter_ : true) &&
+                               audio_.running() && !audio_.paused();
       clockTtsPendingText_ = "";
       clockTtsPendingLanguage_ = "";
       clockTtsPendingResumeAfter_ = false;
       audio_.setVolume(volume_);
       if (beginClockTtsAnnouncement(text, language, resumeAfter)) {
         if (!hasPending) clockTtsLastMinute_ = localTime.tm_min;
-      } else {
+      } else if (resumeAfter && currentIndex_ == clockTtsSavedStation_) {
         audio_.setVolume(0);
         connectCurrentStation();
         clockTtsFadingUp_ = true;
@@ -1485,8 +1519,19 @@ void RadioController::processClockTts(uint32_t now) {
                   clockTtsAudioProgressSeen_ ? 1U : 0U,
                   static_cast<unsigned long>(clockTtsLastAudioTime_),
                   static_cast<unsigned>(audio_.bufferFilled()));
+    // The TTS MP3's EOF belongs to the announcement, not the previous
+    // station or track. Stop the temporary source before exposing the normal
+    // EOF handler, including on timeout or stalled speech.
+    const bool shouldResume = resumeAfter && currentIndex_ == clockTtsSavedStation_;
+    if (shouldResume) {
+      audio_.stop();
+      audio_.consumeEndOfFile();
+    } else {
+      audio_.stopAndKeepPaused();
+      connectRetryPending_ = false;
+    }
     resetClockTtsPlayback(false);
-    if (resumeAfter && currentIndex_ == clockTtsSavedStation_) {
+    if (shouldResume) {
       audio_.setVolume(0);
       connectCurrentStation();
       clockTtsFadingUp_ = true;
@@ -1507,12 +1552,12 @@ void RadioController::processClockTts(uint32_t now) {
       !isClockTtsQuietTime(clockTts_, localTime)) {
     const String text = clockTtsAnnouncement(
         localTime.tm_hour, localTime.tm_min, clockTts_.language);
-    if (clockTts_.onlyWhenNoStream) {
-      if (!audio_.running() &&
-          beginClockTtsAnnouncement(text, clockTts_.language, false)) {
+    const bool playing = audio_.running() && !audio_.paused();
+    if (!playing) {
+      if (beginClockTtsAnnouncement(text, clockTts_.language, false)) {
         clockTtsLastMinute_ = localTime.tm_min;
       }
-    } else if (audio_.running()) {
+    } else if (!clockTts_.onlyWhenNoStream) {
       clockTtsFadingDown_ = true;
       clockTtsFadeAt_ = now;
       return;
@@ -1545,13 +1590,11 @@ bool RadioController::beginClockTtsAnnouncement(const String& text,
     audio_.stop();
     delay(150);
   }
+  if (!resumeAfter) connectRetryPending_ = false;
   const bool ok = audio_.speak(text, language);
   if (!ok) {
+    if (!resumeAfter) audio_.stopAndKeepPaused();
     resetClockTtsPlayback(true);
-    if (resumeAfter && (sdMode_ || wifiManager_.connected()) &&
-        currentIndex_ == clockTtsSavedStation_) {
-      connectCurrentStation();
-    }
     return false;
   }
   const uint32_t now = millis();
@@ -1637,13 +1680,31 @@ bool RadioController::setSdMode(bool enabled) {
   return true;
 }
 
+bool RadioController::sdWriteAllowed() const {
+  return !sdWriteBusy_ && !fsMaintenance_ && !backgroundUploadMode_ &&
+         !(sdMode_ && !currentPlayUrl_.isEmpty());
+}
+
+bool RadioController::stopSdForManagement() {
+  if (sdWriteBusy_ || fsMaintenance_ || backgroundUploadMode_) return false;
+  if (!sdMode_ || currentPlayUrl_.isEmpty()) return true;
+  resetClockTtsPlayback(true);
+  audio_.stop();
+  audio_.consumeEndOfFile();
+  currentPlayUrl_ = "";
+  playlistTitle_ = "";
+  sdSelectorReady_ = false;
+  refreshDisplay(true);
+  return true;
+}
+
 bool RadioController::playSdFile(const String& path, int32_t seconds) {
   return startSdFile(path, seconds, true);
 }
 
 bool RadioController::startSdFile(const String& path, int32_t seconds, bool userSelection) {
   String normalized;
-  if (fsMaintenance_ || backgroundUploadMode_ ||
+  if (sdWriteBusy_ || fsMaintenance_ || backgroundUploadMode_ ||
       !SdLibrary::normalize(path, normalized) || !sdLibrary_.playable(normalized)) return false;
   if (userSelection) resetClockTtsPlayback(true);
   dlnaMode_ = false;

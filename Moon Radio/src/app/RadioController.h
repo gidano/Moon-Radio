@@ -71,6 +71,9 @@ class RadioController {
   SdLibrary& sdLibrary() { return sdLibrary_; }
   void setVolume(uint8_t value);
   uint8_t volume() const;
+  bool saverVisible() const { return display_.saverVisible(); }
+  DisplayManager::SaverConfig saverConfig() const { return display_.saverConfig(); }
+  void setSaverConfig(DisplayManager::SaverConfig config) { display_.setSaverConfig(config); }
   void setBrightness(uint8_t value);
   uint8_t brightness() const;
   const char* uiLanguage() const;
@@ -122,6 +125,10 @@ class RadioController {
   int playlistIndex() const;
   size_t playlistCount() const;
   const String& currentPlayUrl() const;
+  bool sdWriteAllowed() const;
+  bool stopSdForManagement();
+  void setSdWriteBusy(bool busy) { sdWriteBusy_ = busy; }
+  void sdContentChanged() { sdSelectorReady_ = false; }
 
  private:
   static void previousAction(void* context);
@@ -134,6 +141,7 @@ class RadioController {
   static void volumeUpAction(void* context);
   static void adjustVolumeAction(void* context, int8_t delta);
   static void setVolumeAction(void* context, uint8_t value);
+  static void setBrightnessAction(void* context, uint8_t value);
   static size_t stationCountAction(void* context);
   static String stationNameAction(void* context, size_t index);
   static String stationUrlAction(void* context, size_t index);
@@ -228,6 +236,9 @@ class RadioController {
   uint32_t lastVuUpdate_{0};
   uint32_t volumeChangedAt_{0};
   bool volumeSavePending_{false};
+  uint32_t brightnessChangedAt_{0};
+  bool brightnessSavePending_{false};
+  bool sdWriteBusy_{false};
   bool fsMaintenance_{false};
   bool fsMaintenanceLogged_{false};
   bool fsMaintenanceBusyLogged_{false};
