@@ -83,6 +83,75 @@ bool removeRecursive(const String& path) {
   return ok;
 }
 
+// All SD management paths stay within the card and may not address our
+// temporary transfer files. FAT has no symlinks; normalize rejects dot paths.
+bool sdManagedPath(const String& requested, String& path, bool allowRoot = false) {
+  if (!SdLibrary::normalize(requested, path) || (!allowRoot && path == "/")) return false;
+  for (unsigned start = 1; start < path.length();) {
+    int end = path.indexOf('/', start);
+    if (end < 0) end = path.length();
+    const String part = path.substring(start, end);
+    if (part.startsWith(".moon-sd-") || part.length() > 255 ||
+        part.endsWith(".") || part.endsWith(" ") || part.indexOf(':') >= 0 || part.indexOf('*') >= 0 || part.indexOf('?') >= 0 ||
+        part.indexOf('"') >= 0 || part.indexOf('<') >= 0 || part.indexOf('>') >= 0 ||
+        part.indexOf('|') >= 0) return false;
+    start = end + 1;
+  }
+  return true;
+}
+
+String sdParent(const String& path) {
+  const int slash = path.lastIndexOf('/');
+  return slash <= 0 ? String("/") : path.substring(0, slash);
+}
+
+bool sdDirectoryExists(fs::FS& fs, const String& path) {
+  File dir = fs.open(path, FILE_READ);
+  const bool ok = dir && dir.isDirectory();
+  if (dir) dir.close();
+  return ok;
+}
+
+bool collectSdRemoveTargets(fs::FS& fs, const String& path, unsigned,
+                            size_t& pathBytes, std::vector<String>& files,
+                            std::vector<String>& dirs) {
+  std::vector<String> pending;
+  pathBytes = path.length();
+  pending.push_back(path);
+  while (!pending.empty()) {
+    const String current = pending.back();
+    pending.pop_back();
+    if (files.size() + dirs.size() + pending.size() >= 4096) return false;
+    unsigned depth = 0;
+    for (unsigned i = 0; i < current.length(); ++i) if (current[i] == '/') ++depth;
+    if (depth > 16) return false;
+    File entry = fs.open(current, FILE_READ);
+    if (!entry) return false;
+    if (!entry.isDirectory()) { entry.close(); files.push_back(current); continue; }
+    dirs.push_back(current);
+    while (File child = entry.openNextFile()) {
+      String name = child.name();
+      name = name.substring(name.lastIndexOf('/') + 1);
+      child.close();
+      if (name.isEmpty() || name == "." || name == ".." || name.startsWith(".moon-sd-")) {
+        entry.close(); return false;
+      }
+      if (files.size() + dirs.size() + pending.size() >= 4096) { entry.close(); return false; }
+      const String childPath = current + "/" + name;
+      pathBytes += childPath.length();
+      if (pathBytes > 256 * 1024) { entry.close(); return false; }
+      pending.push_back(childPath);
+      delay(0);
+    }
+    entry.close();
+  }
+  // Parents were collected before descendants; remove the descendants first.
+  for (size_t left = 0, right = dirs.size(); left < right && left < --right; ++left) {
+    String tmp = dirs[left]; dirs[left] = dirs[right]; dirs[right] = tmp;
+  }
+  return true;
+}
+
 size_t littleFsFreeBytes() {
   const size_t total = LittleFS.totalBytes();
   const size_t used = LittleFS.usedBytes();
@@ -137,6 +206,7 @@ void RadioWebServer::begin() {
 void RadioWebServer::loop() {
   if (dnsRunning_) dns_.processNextRequest();
   server_.handleClient();
+  sdCopyStep();
   if (backgroundUploadFinalizePending_) {
     backgroundUploadFinalizePending_ = false;
     radio_.endBackgroundUploadMode();
@@ -222,9 +292,65 @@ void RadioWebServer::registerRoutes() {
     restartAt_ = millis() + 800;
   });
 
+  server_.on("/api/wifi/networks", HTTP_GET, [this]() {
+    if (radio_.fsMaintenance()) {
+      server_.send(409, kJson, "{\"ok\":false}"); return;
+    }
+    std::vector<WifiManager::Network> networks;
+    if (!radio_.wifi().savedNetworks(networks)) {
+      server_.send(500, kJson, "{\"ok\":false}"); return;
+    }
+    String json = "{\"ok\":true,\"overflow\":" +
+        String(networks.size() > WifiManager::kMaxNetworks ? "true" : "false") + ",\"networks\":[";
+    for (size_t i = 0; i < networks.size() && i < WifiManager::kMaxNetworks; ++i) {
+      if (i) json += ',';
+      json += "{\"ssid\":\"" + jsonEscape(networks[i].ssid) + "\",\"hasPassword\":" +
+          String(networks[i].password.isEmpty() ? "false" : "true") + "}";
+    }
+    json += "]}";
+    server_.sendHeader("Cache-Control", "no-store");
+    server_.send(200, kJson, json);
+  });
+  server_.on("/api/wifi/networks", HTTP_POST, [this]() {
+    if (radio_.fsMaintenance()) {
+      server_.send(409, kJson, "{\"ok\":false}"); return;
+    }
+    std::array<WifiManager::NetworkEdit, WifiManager::kMaxNetworks> edits{};
+    for (size_t i = 0; i < edits.size(); ++i) {
+      const String suffix = String(static_cast<unsigned>(i));
+      const String keep = argument("keep" + suffix);
+      if (!server_.hasArg("ssid" + suffix) || !server_.hasArg("password" + suffix) ||
+          !server_.hasArg("original" + suffix) || (keep != "0" && keep != "1")) {
+        server_.send(400, kJson, "{\"ok\":false}"); return;
+      }
+      edits[i].ssid = argument("ssid" + suffix);
+      edits[i].password = argument("password" + suffix);
+      edits[i].originalSsid = argument("original" + suffix);
+      edits[i].keepPassword = keep == "1";
+    }
+    if (!radio_.wifi().saveNetworks(edits)) {
+      server_.send(400, kJson, "{\"ok\":false}"); return;
+    }
+    server_.sendHeader("Cache-Control", "no-store");
+    server_.send(200, kJson, "{\"ok\":true}");
+  });
+
   server_.on("/api/stations", HTTP_GET, [this]() { sendStations(); });
   server_.on("/api/presets", HTTP_GET, [this]() { sendPresets(); });
   server_.on("/api/sd/list", HTTP_GET, [this]() { sendSdDirectory(); });
+  server_.on("/api/sd/files", HTTP_GET, [this]() { sendSdDirectory(true); });
+  server_.on("/api/sd/manage/stop", HTTP_POST, [this]() {
+    const bool ok = radio_.stopSdForManagement();
+    server_.send(ok ? 200 : 409, kJson, ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"busy\"}");
+  });
+  server_.on("/api/sd/mkdir", HTTP_POST, [this]() { sdMkdir(); });
+  server_.on("/api/sd/delete", HTTP_POST, [this]() { sdDelete(); });
+  server_.on("/api/sd/download", HTTP_GET, [this]() { sdDownload(); });
+  server_.on("/api/sd/copy", HTTP_POST, [this]() { sdCopyStart(); });
+  server_.on("/api/sd/copy/status", HTTP_GET, [this]() { sdCopyStatus(); });
+  server_.on("/api/sd/upload", HTTP_POST, [this]() { sdUploadFinished(); },
+             [this]() { sdUploadChunk(); });
+
   server_.on("/api/sd/play", HTTP_POST, [this]() {
     const bool ok = radio_.playSdFile(argument("path"));
     server_.send(ok ? 200 : 400, kJson, ok ? "{\"ok\":true}" : "{\"ok\":false}");
@@ -307,6 +433,55 @@ void RadioWebServer::registerRoutes() {
   });
   server_.on("/api/volume", HTTP_POST, [this]() {
     radio_.setVolume(argument("volume").toInt());
+    server_.send(200, kJson, "{\"ok\":true}");
+  });
+  server_.on("/api/screensaver", HTTP_GET, [this]() {
+    const auto c = radio_.saverConfig();
+    server_.send(200, kJson, "{\"active\":" + String(c.active ? "true" : "false") +
+      ",\"visible\":" + String(radio_.saverVisible() ? "true" : "false") +
+      ",\"color\":" + String(c.color) +
+      ",\"playingEnabled\":" + String(c.playingEnabled ? "true" : "false") +
+      ",\"playingBlank\":" + String(c.playingBlank ? "true" : "false") +
+      ",\"playingDelay\":" + String(c.playingDelaySeconds) +
+      ",\"stoppedEnabled\":" + String(c.stoppedEnabled ? "true" : "false") +
+      ",\"stoppedBlank\":" + String(c.stoppedBlank ? "true" : "false") +
+      ",\"stoppedDelay\":" + String(c.stoppedDelaySeconds) +
+      ",\"dimEnabled\":" + String(c.dimEnabled ? "true" : "false") +
+      ",\"delay\":" + String(c.dimDelaySeconds) + ",\"percent\":" + String(c.dimPercent) + "}");
+  });
+  server_.on("/api/screensaver", HTTP_POST, [this]() {
+    const String active = argument("active"), color = argument("color"), dim = argument("dimEnabled");
+    const String playing = argument("playingEnabled"), playingBlank = argument("playingBlank");
+    const String stopped = argument("stoppedEnabled"), stoppedBlank = argument("stoppedBlank");
+    const String delay = argument("delay"), percent = argument("percent");
+    const String playingDelay = argument("playingDelay"), stoppedDelay = argument("stoppedDelay");
+    auto booleanValue = [](const String& value) { return value == "0" || value == "1"; };
+    auto decimal = [](const String& value) {
+      if (value.isEmpty() || value.length() > 4) return false;
+      for (size_t i = 0; i < value.length(); ++i) if (!isdigit(static_cast<unsigned char>(value[i]))) return false;
+      return true;
+    };
+    if (!booleanValue(active) || !booleanValue(dim) || !booleanValue(playing) ||
+        !booleanValue(playingBlank) || !booleanValue(stopped) || !booleanValue(stoppedBlank) ||
+        color.length() != 6 || !decimal(delay) || !decimal(percent) ||
+        !decimal(playingDelay) || !decimal(stoppedDelay)) {
+      server_.send(400, kJson, "{\"ok\":false}"); return;
+    }
+    for (size_t i = 0; i < color.length(); ++i) {
+      if (!isxdigit(static_cast<unsigned char>(color[i]))) { server_.send(400, kJson, "{\"ok\":false}"); return; }
+    }
+    const long seconds = delay.toInt(), level = percent.toInt();
+    const long playingSeconds = playingDelay.toInt(), stoppedSeconds = stoppedDelay.toInt();
+    if (seconds < 1 || seconds > 3600 || level < 1 || level > 100 ||
+        playingSeconds < 1 || playingSeconds > 3600 || stoppedSeconds < 1 || stoppedSeconds > 3600) {
+      server_.send(400, kJson, "{\"ok\":false}"); return;
+    }
+    DisplayManager::SaverConfig c;
+    c.active = active == "1"; c.color = strtoul(color.c_str(), nullptr, 16);
+    c.playingEnabled = playing == "1"; c.playingBlank = playingBlank == "1"; c.playingDelaySeconds = playingSeconds;
+    c.stoppedEnabled = stopped == "1"; c.stoppedBlank = stoppedBlank == "1"; c.stoppedDelaySeconds = stoppedSeconds;
+    c.dimEnabled = dim == "1"; c.dimDelaySeconds = seconds; c.dimPercent = level;
+    radio_.setSaverConfig(c);
     server_.send(200, kJson, "{\"ok\":true}");
   });
   server_.on("/api/brightness", HTTP_GET, [this]() {
@@ -841,7 +1016,7 @@ void RadioWebServer::sendStatus() {
   server_.send(200, kJson, json);
 }
 
-void RadioWebServer::sendSdDirectory() {
+void RadioWebServer::sendSdDirectory(bool includeAll) {
   if (radio_.fsMaintenance()) {
     server_.send(409, kJson, "{\"error\":\"Maintenance\"}");
     return;
@@ -854,7 +1029,7 @@ void RadioWebServer::sendSdDirectory() {
   }
   std::vector<SdLibrary::Entry> entries;
   bool more = false;
-  if (!radio_.sdLibrary().list(path, offset, entries, more)) {
+  if (!radio_.sdLibrary().list(path, offset, entries, more, includeAll)) {
     server_.send(503, kJson, "{\"error\":\"SD unavailable or directory unreadable\"}");
     return;
   }
@@ -864,12 +1039,195 @@ void RadioWebServer::sendSdDirectory() {
     const auto& entry = entries[i];
     json += "{\"name\":\"" + jsonEscape(entry.name) + "\",\"path\":\"" +
             jsonEscape(entry.path) + "\",\"directory\":" +
-            String(entry.directory ? "true" : "false") + "}";
+            String(entry.directory ? "true" : "false") +
+            ",\"size\":" + String(static_cast<unsigned long>(entry.size)) +
+            ",\"playable\":" + String(!entry.directory && SdLibrary::supported(entry.name) ? "true" : "false") + "}";
   }
   json += "],\"more\":" + String(more ? "true" : "false") +
           ",\"nextOffset\":" + String(offset + entries.size()) + "}";
   server_.sendHeader("Cache-Control", "no-store");
   server_.send(200, kJson, json);
+}
+
+void RadioWebServer::sdMkdir() {
+  String path;
+  if (!sdManagedPath(argument("path"), path)) { server_.send(400, kJson, "{\"error\":\"invalid path\"}"); return; }
+  if (!radio_.sdWriteAllowed()) { server_.send(409, kJson, "{\"error\":\"busy\"}"); return; }
+  if (!radio_.sdLibrary().mount()) { server_.send(503, kJson, "{\"error\":\"card\"}"); return; }
+  auto& fs = radio_.sdLibrary().filesystem();
+  if (fs.exists(path)) { server_.send(409, kJson, "{\"error\":\"exists\"}"); return; }
+  if (!sdDirectoryExists(fs, sdParent(path)) || !fs.mkdir(path)) {
+    server_.send(500, kJson, "{\"error\":\"mkdir\"}"); return;
+  }
+  radio_.sdContentChanged();
+  server_.send(200, kJson, "{\"ok\":true}");
+}
+
+void RadioWebServer::sdDelete() {
+  String path;
+  if (!sdManagedPath(argument("path"), path)) { server_.send(400, kJson, "{\"error\":\"invalid path\"}"); return; }
+  if (!radio_.sdWriteAllowed()) { server_.send(409, kJson, "{\"error\":\"busy\"}"); return; }
+  if (!radio_.sdLibrary().mount()) { server_.send(503, kJson, "{\"error\":\"card\"}"); return; }
+  auto& fs = radio_.sdLibrary().filesystem();
+  std::vector<String> files, dirs;
+  size_t pathBytes = 0;
+  if (!collectSdRemoveTargets(fs, path, 0, pathBytes, files, dirs)) {
+    server_.send(400, kJson, "{\"error\":\"delete preflight\"}"); return;
+  }
+  bool ok = true;
+  for (const String& file : files) { if (!fs.remove(file)) { ok = false; break; } delay(0); }
+  if (ok) for (const String& dir : dirs) { if (!fs.rmdir(dir)) { ok = false; break; } delay(0); }
+  radio_.sdContentChanged();
+  server_.send(ok ? 200 : 500, kJson, ok ? "{\"ok\":true}" : "{\"error\":\"partial delete\"}");
+}
+
+void RadioWebServer::sdDownload() {
+  String path;
+  if (!sdManagedPath(argument("path"), path)) { server_.send(400, kJson, "{\"error\":\"invalid path\"}"); return; }
+  if (!radio_.sdWriteAllowed()) { server_.send(409, kJson, "{\"error\":\"busy\"}"); return; }
+  if (!radio_.sdLibrary().mount()) { server_.send(503, kJson, "{\"error\":\"card\"}"); return; }
+  File file = radio_.sdLibrary().filesystem().open(path, FILE_READ);
+  if (!file || file.isDirectory()) { if (file) file.close(); server_.send(404, kJson, "{\"error\":\"not found\"}"); return; }
+  server_.sendHeader("Content-Disposition", "attachment");
+  server_.streamFile(file, "application/octet-stream");
+  file.close();
+}
+
+void RadioWebServer::sdCopyStart() {
+  String source, destination;
+  if (!sdManagedPath(argument("source"), source) || !sdManagedPath(argument("destination"), destination)) {
+    server_.send(400, kJson, "{\"error\":\"invalid path\"}"); return;
+  }
+  if (!radio_.sdWriteAllowed()) { server_.send(409, kJson, "{\"error\":\"busy\"}"); return; }
+  if (!radio_.sdLibrary().mount()) { server_.send(503, kJson, "{\"error\":\"card\"}"); return; }
+  auto& fs = radio_.sdLibrary().filesystem();
+  if (fs.exists(destination)) { server_.send(409, kJson, "{\"error\":\"exists\"}"); return; }
+  if (!sdDirectoryExists(fs, sdParent(destination))) { server_.send(404, kJson, "{\"error\":\"not found\"}"); return; }
+  sdCopySource_ = fs.open(source, FILE_READ);
+  if (!sdCopySource_ || sdCopySource_.isDirectory()) {
+    if (sdCopySource_) sdCopySource_.close();
+    server_.send(404, kJson, "{\"error\":\"not found\"}"); return;
+  }
+  sdCopyTemporary_ = (sdParent(destination) == "/" ? String() : sdParent(destination)) +
+                     "/.moon-sd-" + String(esp_random(), HEX) + ".tmp";
+  if (fs.exists(sdCopyTemporary_)) { sdCopySource_.close(); server_.send(409, kJson, "{\"error\":\"temporary\"}"); return; }
+  sdCopyTarget_ = fs.open(sdCopyTemporary_, FILE_WRITE);
+  if (!sdCopyTarget_) { sdCopySource_.close(); server_.send(507, kJson, "{\"error\":\"write\"}"); return; }
+  sdCopyBuffer_ = static_cast<uint8_t*>(heap_caps_malloc(kSdCopyBufferSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!sdCopyBuffer_) {
+    sdCopySource_.close(); sdCopyTarget_.close(); fs.remove(sdCopyTemporary_);
+    server_.send(503, kJson, "{\"error\":\"memory\"}"); return;
+  }
+  sdCopyDestination_ = destination;
+  sdCopyTotal_ = sdCopySource_.size(); sdCopyBytes_ = 0;
+  sdCopyError_ = ""; sdCopyComplete_ = false; sdCopyBusy_ = true;
+  radio_.setSdWriteBusy(true);
+  server_.send(202, kJson, "{\"ok\":true}");
+}
+
+void RadioWebServer::sdCopyStep() {
+  if (!sdCopyBusy_) return;
+  auto& fs = radio_.sdLibrary().filesystem();
+  if (sdCopyBytes_ < sdCopyTotal_) {
+    const size_t wanted = min<size_t>(kSdCopyBufferSize, sdCopyTotal_ - sdCopyBytes_);
+    const size_t read = sdCopySource_.read(sdCopyBuffer_, wanted);
+    if (read == 0 || sdCopyTarget_.write(sdCopyBuffer_, read) != read) sdCopyError_ = "write";
+    else sdCopyBytes_ += read;
+  }
+  if (sdCopyError_.isEmpty() && sdCopyBytes_ < sdCopyTotal_) return;
+  sdCopySource_.close();
+  sdCopyTarget_.flush();
+  if (sdCopyTarget_.getWriteError()) sdCopyError_ = "write";
+  sdCopyTarget_.close();
+  if (sdCopyError_.isEmpty()) {
+    File check = fs.open(sdCopyTemporary_, FILE_READ);
+    if (!check || check.size() != sdCopyTotal_) sdCopyError_ = "write";
+    if (check) check.close();
+  }
+  if (sdCopyError_.isEmpty() && (fs.exists(sdCopyDestination_) ||
+      !fs.rename(sdCopyTemporary_, sdCopyDestination_))) sdCopyError_ = "commit";
+  if (!sdCopyError_.isEmpty()) fs.remove(sdCopyTemporary_);
+  else radio_.sdContentChanged();
+  free(sdCopyBuffer_); sdCopyBuffer_ = nullptr;
+  sdCopyBusy_ = false; sdCopyComplete_ = sdCopyError_.isEmpty();
+  radio_.setSdWriteBusy(false);
+}
+
+void RadioWebServer::sdCopyStatus() {
+  server_.sendHeader("Cache-Control", "no-store");
+  server_.send(200, kJson, "{\"busy\":" + String(sdCopyBusy_ ? "true" : "false") +
+      ",\"complete\":" + String(sdCopyComplete_ ? "true" : "false") +
+      ",\"bytes\":" + String(static_cast<unsigned long>(sdCopyBytes_)) +
+      ",\"total\":" + String(static_cast<unsigned long>(sdCopyTotal_)) +
+      ",\"error\":\"" + jsonEscape(sdCopyError_) + "\"}");
+}
+
+void RadioWebServer::sdUploadChunk() {
+  HTTPUpload& upload = server_.upload();
+  if (upload.status == UPLOAD_FILE_START) {
+    if (sdUploadStarted_) { sdUploadError_ = "multiple"; return; }
+    sdUploadStarted_ = true; sdUploadComplete_ = false; sdUploadOwnsLock_ = false; sdUploadBytes_ = 0;
+    sdUploadPath_ = ""; sdUploadTemporary_ = ""; sdUploadError_ = ""; sdUploadStatus_ = 400;
+    if (!sdManagedPath(argument("path"), sdUploadPath_)) { sdUploadError_ = "invalid path"; return; }
+    if (!radio_.sdWriteAllowed()) { sdUploadError_ = "busy"; sdUploadStatus_ = 409; return; }
+    if (!radio_.sdLibrary().mount()) { sdUploadError_ = "card"; sdUploadStatus_ = 503; return; }
+    auto& fs = radio_.sdLibrary().filesystem();
+    if (fs.exists(sdUploadPath_)) { sdUploadError_ = "exists"; sdUploadStatus_ = 409; return; }
+    if (!sdDirectoryExists(fs, sdParent(sdUploadPath_))) { sdUploadError_ = "not found"; sdUploadStatus_ = 404; return; }
+    sdUploadTemporary_ = (sdParent(sdUploadPath_) == "/" ? String() : sdParent(sdUploadPath_)) +
+                         "/.moon-sd-" + String(esp_random(), HEX) + ".tmp";
+    if (fs.exists(sdUploadTemporary_)) { sdUploadTemporary_ = ""; sdUploadError_ = "temporary"; sdUploadStatus_ = 409; return; }
+    sdUploadFile_ = fs.open(sdUploadTemporary_, FILE_WRITE);
+    if (!sdUploadFile_) { sdUploadError_ = "write"; sdUploadStatus_ = 507; return; }
+    radio_.setSdWriteBusy(true);
+    sdUploadOwnsLock_ = true;
+  } else if (upload.status == UPLOAD_FILE_WRITE) {
+    sdUploadBytes_ += upload.currentSize;
+    if (sdUploadError_.isEmpty() && (!sdUploadFile_ || sdUploadFile_.write(upload.buf, upload.currentSize) != upload.currentSize)) {
+      sdUploadError_ = "write"; sdUploadStatus_ = 507;
+    }
+  } else if (upload.status == UPLOAD_FILE_END) {
+    if (sdUploadFile_) {
+      sdUploadFile_.flush();
+      if (sdUploadFile_.getWriteError()) { sdUploadError_ = "write"; sdUploadStatus_ = 507; }
+      sdUploadFile_.close();
+    }
+    if (sdUploadError_.isEmpty()) {
+      File check = radio_.sdLibrary().filesystem().open(sdUploadTemporary_, FILE_READ);
+      if (!check || check.size() != sdUploadBytes_ || upload.totalSize != sdUploadBytes_) {
+        sdUploadError_ = "write"; sdUploadStatus_ = 500;
+      }
+      if (check) check.close();
+    }
+    sdUploadComplete_ = sdUploadError_.isEmpty();
+  } else if (upload.status == UPLOAD_FILE_ABORTED) {
+    if (sdUploadFile_) sdUploadFile_.close();
+    if (!sdUploadTemporary_.isEmpty()) radio_.sdLibrary().filesystem().remove(sdUploadTemporary_);
+    sdUploadError_ = "interrupted"; sdUploadStatus_ = 400;
+    sdUploadStarted_ = sdUploadComplete_ = false;
+    if (sdUploadOwnsLock_) radio_.setSdWriteBusy(false);
+    sdUploadOwnsLock_ = false;
+  }
+}
+
+void RadioWebServer::sdUploadFinished() {
+  if (!sdUploadStarted_ || !sdUploadComplete_) {
+    if (sdUploadError_.isEmpty()) sdUploadError_ = "incomplete";
+  } else if (sdUploadError_.isEmpty()) {
+    auto& fs = radio_.sdLibrary().filesystem();
+    if (fs.exists(sdUploadPath_) || !fs.rename(sdUploadTemporary_, sdUploadPath_)) {
+      sdUploadStatus_ = 500; sdUploadError_ = "commit";
+    }
+  }
+  const bool ok = sdUploadError_.isEmpty();
+  if (!ok && !sdUploadTemporary_.isEmpty()) radio_.sdLibrary().filesystem().remove(sdUploadTemporary_);
+  if (ok) radio_.sdContentChanged();
+  if (sdUploadOwnsLock_) radio_.setSdWriteBusy(false);
+  sdUploadOwnsLock_ = false;
+  server_.send(ok ? 200 : sdUploadStatus_, kJson,
+               ok ? String("{\"ok\":true}") : String("{\"error\":\"") + jsonEscape(sdUploadError_) + "\"}");
+  sdUploadStarted_ = sdUploadComplete_ = false;
+  sdUploadTemporary_ = "";
 }
 
 void RadioWebServer::sendBuffer() {
