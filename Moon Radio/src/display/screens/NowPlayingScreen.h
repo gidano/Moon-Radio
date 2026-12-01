@@ -16,6 +16,7 @@ struct NowPlayingActions {
   void (*next)(void*){nullptr};
   void (*adjustVolume)(void*, int8_t){nullptr};
   void (*setVolume)(void*, uint8_t){nullptr};
+  void (*setBrightness)(void*, uint8_t){nullptr};
   size_t (*stationCount)(void*){nullptr};
   String (*stationName)(void*, size_t){nullptr};
   String (*stationUrl)(void*, size_t){nullptr};
@@ -51,6 +52,10 @@ class NowPlayingScreen {
   void setNativeVisualizerBlit(void* context,
                                WaveVu::NativeBlitCallback callback);
   void setVolumeIndicator(uint8_t value);
+  void setBrightnessIndicator(uint8_t value);
+  void showVolumePopup();
+  bool volumePopupVisible() const;
+  void keepVolumePopupOpen();
   void setVisualizerMode(WaveVu::Mode mode);
   WaveVu::Mode visualizerMode() const;
   void setHeaderIpVisible(bool visible);
@@ -81,6 +86,7 @@ class NowPlayingScreen {
   static void weatherEvent(lv_event_t* event);
   static void screenTapEvent(lv_event_t* event);
   static void volumeSliderEvent(lv_event_t* event);
+  static void brightnessSliderEvent(lv_event_t* event);
   static lv_obj_t* makeButton(lv_obj_t* parent, const char* text, int x,
                               const lv_font_t* font, lv_event_cb_t callback,
                               NowPlayingScreen* screen);
@@ -93,7 +99,6 @@ class NowPlayingScreen {
   void updateBackground(bool enabled, const String& path, uint8_t opacity);
   void updateBufferBar(const AudioSnapshot& audio);
   void updateMoonPhase(const tm& localTime);
-  void showVolumePopup();
   void updateLogo(const String& logoName);
   bool loadRgb565Thumbnail(const String& path);
   bool loadWeatherIconRgb565(const String& path);
@@ -147,6 +152,9 @@ class NowPlayingScreen {
   lv_obj_t* volumePopupIcon_{nullptr};
   lv_obj_t* volumePopupValueLabel_{nullptr};
   lv_obj_t* volumeSlider_{nullptr};
+  lv_obj_t* brightnessPopupTitle_{nullptr};
+  lv_obj_t* brightnessPopupValueLabel_{nullptr};
+  lv_obj_t* brightnessSlider_{nullptr};
   lv_obj_t* playButtonLabel_{nullptr};
   lv_obj_t* logoPanel_{nullptr};
   lv_obj_t* logoTouchArea_{nullptr};
@@ -183,6 +191,7 @@ class NowPlayingScreen {
   bool bootOverlayActive_{false};
   uint8_t backgroundOpacity_{255};
   uint8_t currentVolume_{8};
+  uint8_t currentBrightness_{204};
   uint8_t currentBufferPercent_{255};
   int8_t lastWifiSignalBars_{-1};
   uint32_t lastBufferBarUpdateAt_{0};

@@ -25,7 +25,7 @@ constexpr lv_coord_t kHeaderVolumeBarsTop = 8;
 constexpr uint32_t kHeaderVolumeActiveColor = 0x7DD3FC;
 constexpr uint32_t kHeaderVolumeInactiveColor = 0x334155;
 
-constexpr uint32_t kVolumePopupDurationMs = 1500;
+constexpr uint32_t kVolumePopupDurationMs = 4000;
 constexpr uint32_t kIpVisibleDurationMs = 30000;
 constexpr lv_coord_t kHeaderTitleTop = 6;
 constexpr lv_coord_t kHeaderTitleHeight = 24;
@@ -642,8 +642,8 @@ void NowPlayingScreen::create(FontManager& fonts,
   lv_obj_move_foreground(weatherTouchArea_);
 
   volumePopup_ = lv_obj_create(screen);
-  lv_obj_set_size(volumePopup_, 336, 112);
-  lv_obj_set_pos(volumePopup_, 72, 104);
+  lv_obj_set_size(volumePopup_, 336, 190);
+  lv_obj_set_pos(volumePopup_, 72, 65);
   lv_obj_set_style_bg_color(volumePopup_, lv_color_hex(0x020617), 0);
   lv_obj_set_style_bg_opa(volumePopup_, LV_OPA_COVER, 0);
   lv_obj_set_style_border_color(volumePopup_, lv_color_hex(0x475569), 0);
@@ -666,7 +666,7 @@ void NowPlayingScreen::create(FontManager& fonts,
 
   volumePopupIcon_ = lv_label_create(volumePopup_);
   lv_label_set_text(volumePopupIcon_, LV_SYMBOL_VOLUME_MAX);
-  lv_obj_set_pos(volumePopupIcon_, 18, 44);
+  lv_obj_set_pos(volumePopupIcon_, 18, 43);
   lv_obj_set_style_text_color(volumePopupIcon_, lv_color_hex(0xE2E8F0), 0);
   lv_obj_set_style_text_font(volumePopupIcon_, fonts.symbol(), 0);
 
@@ -680,7 +680,7 @@ void NowPlayingScreen::create(FontManager& fonts,
 
   volumeSlider_ = lv_slider_create(volumePopup_);
   lv_obj_set_size(volumeSlider_, 250, 14);
-  lv_obj_set_pos(volumeSlider_, 54, 52);
+  lv_obj_set_pos(volumeSlider_, 54, 51);
   lv_slider_set_range(volumeSlider_, 0, 21);
   lv_obj_set_style_bg_color(volumeSlider_, lv_color_hex(0x1E293B), LV_PART_MAIN);
   lv_obj_set_style_bg_opa(volumeSlider_, LV_OPA_COVER, LV_PART_MAIN);
@@ -694,6 +694,48 @@ void NowPlayingScreen::create(FontManager& fonts,
   lv_obj_set_style_pad_all(volumeSlider_, 6, LV_PART_KNOB);
   lv_obj_add_event_cb(volumeSlider_, volumeSliderEvent, LV_EVENT_VALUE_CHANGED, this);
   lv_obj_add_event_cb(volumeSlider_, volumeSliderEvent, LV_EVENT_RELEASED, this);
+
+  lv_obj_t* divider = lv_obj_create(volumePopup_);
+  lv_obj_set_pos(divider, 16, 88);
+  lv_obj_set_size(divider, 304, 1);
+  lv_obj_set_style_bg_color(divider, lv_color_hex(0x334155), 0);
+  lv_obj_set_style_bg_opa(divider, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(divider, 0, 0);
+  lv_obj_set_style_pad_all(divider, 0, 0);
+  lv_obj_clear_flag(divider, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_clear_flag(divider, LV_OBJ_FLAG_SCROLLABLE);
+
+  brightnessPopupTitle_ = lv_label_create(volumePopup_);
+  lv_label_set_text(brightnessPopupTitle_, Language::text("FÉNYERŐ"));
+  lv_obj_set_pos(brightnessPopupTitle_, 16, 98);
+  lv_obj_set_width(brightnessPopupTitle_, 220);
+  lv_obj_set_style_text_color(brightnessPopupTitle_, lv_color_hex(0x94A3B8), 0);
+  lv_obj_set_style_text_font(brightnessPopupTitle_, fonts.regular(), 0);
+
+  brightnessPopupValueLabel_ = lv_label_create(volumePopup_);
+  lv_obj_set_pos(brightnessPopupValueLabel_, 260, 98);
+  lv_obj_set_width(brightnessPopupValueLabel_, 60);
+  lv_obj_set_style_text_align(brightnessPopupValueLabel_, LV_TEXT_ALIGN_RIGHT, 0);
+  lv_obj_set_style_text_color(brightnessPopupValueLabel_, lv_color_hex(0xFFFFFF), 0);
+  lv_obj_set_style_text_font(brightnessPopupValueLabel_, fonts.small(), 0);
+
+  brightnessSlider_ = lv_slider_create(volumePopup_);
+  lv_obj_set_size(brightnessSlider_, 284, 14);
+  lv_obj_set_pos(brightnessSlider_, 22, 145);
+  lv_slider_set_range(brightnessSlider_, 1, 100);
+  lv_obj_set_style_bg_color(brightnessSlider_, lv_color_hex(0x1E293B), LV_PART_MAIN);
+  lv_obj_set_style_bg_opa(brightnessSlider_, LV_OPA_COVER, LV_PART_MAIN);
+  lv_obj_set_style_radius(brightnessSlider_, 7, LV_PART_MAIN);
+  lv_obj_set_style_bg_color(brightnessSlider_, lv_color_hex(0xFBBF24), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_opa(brightnessSlider_, LV_OPA_COVER, LV_PART_INDICATOR);
+  lv_obj_set_style_radius(brightnessSlider_, 7, LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(brightnessSlider_, lv_color_hex(0xFFFFFF), LV_PART_KNOB);
+  lv_obj_set_style_bg_opa(brightnessSlider_, LV_OPA_COVER, LV_PART_KNOB);
+  lv_obj_set_style_radius(brightnessSlider_, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+  lv_obj_set_style_pad_all(brightnessSlider_, 6, LV_PART_KNOB);
+  lv_obj_add_event_cb(brightnessSlider_, brightnessSliderEvent, LV_EVENT_VALUE_CHANGED, this);
+  lv_obj_add_event_cb(brightnessSlider_, brightnessSliderEvent, LV_EVENT_RELEASED, this);
+  setBrightnessIndicator(currentBrightness_);
 
   vu_.create(screen);
   vu_.setModeChangedCallback(actions_.context,
@@ -751,6 +793,7 @@ void NowPlayingScreen::update(const AudioSnapshot& audio,
                               uint8_t backgroundOpacity) {
   if (!stationLabel_) return;
   setLabelTextIfChanged(volumePopupTitle_, Language::text("HANGERŐ"));
+  setLabelTextIfChanged(brightnessPopupTitle_, Language::text("FÉNYERŐ"));
   updateBackground(backgroundEnabled, backgroundPath, backgroundOpacity);
   setLabelTextIfChanged(stationLabel_, audio.stationName.c_str());
   const bool playbackStopped =
@@ -1069,6 +1112,8 @@ void NowPlayingScreen::updateSourceButton() {
 void NowPlayingScreen::showVolumePopup() {
   if (!volumePopup_) return;
   setLabelTextIfChanged(volumePopupTitle_, Language::text("HANGERŐ"));
+  setLabelTextIfChanged(brightnessPopupTitle_, Language::text("FÉNYERŐ"));
+  setBrightnessIndicator(currentBrightness_);
   if (volumeSlider_) {
     sliderSyncing_ = true;
     lv_slider_set_value(volumeSlider_, currentVolume_, LV_ANIM_OFF);
@@ -1080,6 +1125,27 @@ void NowPlayingScreen::showVolumePopup() {
   lv_obj_remove_flag(volumePopup_, LV_OBJ_FLAG_HIDDEN);
   volumePopupVisibleUntil_ = millis() + kVolumePopupDurationMs;
   lv_obj_move_foreground(volumePopup_);
+}
+
+bool NowPlayingScreen::volumePopupVisible() const {
+  return volumePopup_ && !lv_obj_has_flag(volumePopup_, LV_OBJ_FLAG_HIDDEN);
+}
+
+void NowPlayingScreen::keepVolumePopupOpen() {
+  if (volumePopupVisible()) volumePopupVisibleUntil_ = millis() + kVolumePopupDurationMs;
+}
+
+void NowPlayingScreen::setBrightnessIndicator(uint8_t value) {
+  currentBrightness_ = value;
+  const unsigned percent = (static_cast<unsigned>(value) * 100U + 127U) / 255U;
+  char text[8];
+  snprintf(text, sizeof(text), "%u%%", percent);
+  setLabelTextIfChanged(brightnessPopupValueLabel_, text);
+  if (brightnessSlider_) {
+    sliderSyncing_ = true;
+    lv_slider_set_value(brightnessSlider_, percent, LV_ANIM_OFF);
+    sliderSyncing_ = false;
+  }
 }
 
 void NowPlayingScreen::updateHeaderVolumeDisplay() {
@@ -1357,7 +1423,7 @@ bool NowPlayingScreen::diagnosticsVisible() const {
   return diagnosticsVisible_;
 }
 
-bool NowPlayingScreen::visualizerActive() const { return vu_.active(); }
+bool NowPlayingScreen::visualizerActive() const { return !volumePopupVisible() && vu_.active(); }
 
 void NowPlayingScreen::loop(uint32_t now) {
   updateClockIpVisibility(now);
@@ -1968,5 +2034,23 @@ void NowPlayingScreen::volumeSliderEvent(lv_event_t* event) {
     screen->showVolumePopup();
   } else if (lv_event_get_code(event) == LV_EVENT_RELEASED) {
     screen->volumePopupVisibleUntil_ = millis() + kVolumePopupDurationMs;
+  }
+}
+
+void NowPlayingScreen::brightnessSliderEvent(lv_event_t* event) {
+  auto* screen = static_cast<NowPlayingScreen*>(lv_event_get_user_data(event));
+  if (!screen || !screen->brightnessSlider_) return;
+  if (lv_event_get_code(event) == LV_EVENT_VALUE_CHANGED) {
+    const int percent = lv_slider_get_value(screen->brightnessSlider_);
+    char text[8];
+    snprintf(text, sizeof(text), "%d%%", percent);
+    setLabelTextIfChanged(screen->brightnessPopupValueLabel_, text);
+    if (!screen->sliderSyncing_ && screen->actions_.setBrightness) {
+      const uint8_t value = static_cast<uint8_t>((percent * 255 + 50) / 100);
+      screen->actions_.setBrightness(screen->actions_.context, value);
+    }
+    screen->keepVolumePopupOpen();
+  } else if (lv_event_get_code(event) == LV_EVENT_RELEASED) {
+    screen->keepVolumePopupOpen();
   }
 }
