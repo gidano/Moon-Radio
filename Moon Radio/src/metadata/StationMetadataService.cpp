@@ -14,9 +14,13 @@ constexpr char kRetroPageUrl[] = "https://myonlineradio.hu/retro-radio";
 constexpr char kRadio1PageUrl[] = "https://myonlineradio.hu/radio-1";
 constexpr char kPetofiPageUrl[] =
     "https://myonlineradio.hu/mr2-petofi-radio";
+constexpr char kRockFmPageUrl[] = "https://myonlineradio.hu/rock-radio";
+constexpr char kCsukasPageUrl[] = "https://myonlineradio.hu/csukas-meseradio";
 constexpr char kRetroStationToken[] = "\"94\"";
 constexpr char kRadio1StationToken[] = "\"1\"";
 constexpr char kPetofiStationToken[] = "\"4\"";
+constexpr char kRockFmStationToken[] = "\"139\"";
+constexpr char kCsukasStationToken[] = "\"249\"";
 constexpr uint32_t kInitialDelayMs = 10000;
 constexpr uint32_t kPollIntervalMs = 15000;
 constexpr uint32_t kRetryIntervalMs = 15000;
@@ -158,6 +162,8 @@ void StationMetadataService::selectStation(const Station* station) {
     if (isRetroRadio(*station)) sourceKind_ = 1;
     else if (isRadio1(*station)) sourceKind_ = 2;
     else if (isPetofiRadio(*station)) sourceKind_ = 3;
+    else if (isRockFm(*station)) sourceKind_ = 4;
+    else if (isCsukasMeseRadio(*station)) sourceKind_ = 5;
   }
   active_ = sourceKind_ != 0;
   title_ = "";
@@ -255,6 +261,12 @@ void StationMetadataService::fetch() {
   } else if (sourceKind == 3) {
     success =
         fetchMyOnlineRadioTitle(kPetofiPageUrl, kPetofiStationToken, nextTitle);
+  } else if (sourceKind == 4) {
+    success =
+        fetchMyOnlineRadioTitle(kRockFmPageUrl, kRockFmStationToken, nextTitle);
+  } else if (sourceKind == 5) {
+    success =
+        fetchMyOnlineRadioTitle(kCsukasPageUrl, kCsukasStationToken, nextTitle);
   }
 
   if (mutex_ && xSemaphoreTake(mutex_, pdMS_TO_TICKS(100))) {
@@ -386,4 +398,16 @@ bool StationMetadataService::isPetofiRadio(const Station& station) {
          url.indexOf("petofi") >= 0 ||
          homepage.indexOf("petofi") >= 0 || name.indexOf("petőfi") >= 0 ||
          name.indexOf("petofi") >= 0;
+}
+
+bool StationMetadataService::isRockFm(const Station& station) {
+  String url = station.url;
+  url.toLowerCase();
+  return url.indexOf("icast.connectmedia.hu/5301/live.mp3") >= 0;
+}
+
+bool StationMetadataService::isCsukasMeseRadio(const Station& station) {
+  String url = station.url;
+  url.toLowerCase();
+  return url.indexOf("mr-stream.connectmedia.hu/4611/mr10.mp3") >= 0;
 }

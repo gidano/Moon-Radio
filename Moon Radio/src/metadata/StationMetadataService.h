@@ -27,6 +27,8 @@ class StationMetadataService {
   static bool isRetroRadio(const Station& station);
   static bool isRadio1(const Station& station);
   static bool isPetofiRadio(const Station& station);
+  static bool isRockFm(const Station& station);
+  static bool isCsukasMeseRadio(const Station& station);
 
   mutable SemaphoreHandle_t mutex_{nullptr};
   String title_;
