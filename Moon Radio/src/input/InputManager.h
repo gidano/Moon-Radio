@@ -15,6 +15,7 @@ struct InputActions {
   void (*stationLongPress)(void*){nullptr};
   void (*volumeDown)(void*){nullptr};
   void (*volumeUp)(void*){nullptr};
+  void (*activity)(void*){nullptr};
 };
 
 class InputManager {

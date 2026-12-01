@@ -133,6 +133,7 @@ void InputManager::updateEncoder(Encoder& encoder, void (*left)(void*),
     accumulated = encoder.interruptAccumulator;
     encoder.interruptAccumulator = 0;
     portEXIT_CRITICAL(&kEncoderMux);
+    if (accumulated && actions_.activity) actions_.activity(actions_.context);
     while (accumulated <= -4) {
       accumulated += 4;
       if (left) left(actions_.context);
@@ -143,6 +144,7 @@ void InputManager::updateEncoder(Encoder& encoder, void (*left)(void*),
     }
   } else {
     const unsigned char direction = encoder.rotary->process();
+    if (direction != DIR_NONE && actions_.activity) actions_.activity(actions_.context);
     if (direction == DIR_CCW && left) left(actions_.context);
     else if (direction == DIR_CW && right) right(actions_.context);
   }
@@ -156,6 +158,7 @@ void InputManager::updateEncoder(Encoder& encoder, void (*left)(void*),
   if (rawButton != encoder.stableButton &&
       now - encoder.buttonChangedAt >= kButtonDebounceMs) {
     encoder.stableButton = rawButton;
+    if (!rawButton && actions_.activity) actions_.activity(actions_.context);
     if (!encoder.stableButton) {
       encoder.longPressFired = false;
       if (!longPressed && pressed) pressed(actions_.context);
