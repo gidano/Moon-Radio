@@ -26,6 +26,7 @@ class DisplayManager {
   // The bootlogo remains above the completed radio UI while the first stream
   // builds its startup reserve.  Removing it never changes the panel path.
   void finishStartupBootLogo();
+  void completeStartup();
   bool bootLogoVisible() const { return bootLogoOverlay_ != nullptr; }
   void loop();
   void update(const AudioSnapshot& audio, const String& logoName,
@@ -66,6 +67,24 @@ class DisplayManager {
   bool clearPresetSlot(uint8_t slot);
   void languageChanged();
   bool visualizerActive() const;
+  struct SaverConfig {
+    bool active{false};
+    uint32_t color{0xffffff};
+    bool playingEnabled{false};
+    bool playingBlank{false};
+    uint16_t playingDelaySeconds{20};
+    bool stoppedEnabled{false};
+    bool stoppedBlank{false};
+    uint16_t stoppedDelaySeconds{20};
+    bool dimEnabled{false};
+    uint16_t dimDelaySeconds{60};
+    uint8_t dimPercent{30};
+  };
+  void inputActivity();
+  void setPlaybackActive(bool active);
+  SaverConfig saverConfig() const { return saver_; }
+  bool saverVisible() const { return saver_.active || saverAutoActive_; }
+  void setSaverConfig(SaverConfig config);
   void setBrightness(uint8_t value);
   uint8_t brightness() const;
   void setColorInverted(bool inverted);
@@ -86,6 +105,9 @@ class DisplayManager {
 
   static void flush(lv_display_t* display, const lv_area_t* area,
                     uint8_t* pixels);
+  void updateSaver(uint32_t now);
+  void setSaverActive(bool active);
+  void touchActivity();
   static void readTouch(lv_indev_t* input, lv_indev_data_t* data);
   static void stationSelectorEvent(lv_event_t* event);
   static void stationArcAnimExec(void* var, int32_t value);
@@ -154,6 +176,23 @@ class DisplayManager {
   uint32_t previousTick_{0};
   uint32_t lastLvglRunAt_{0};
   uint32_t lastAxsVisualizerPhysicalFlushAt_{0};
+  SaverConfig saver_{};
+  lv_obj_t* saverOverlay_{nullptr};
+  lv_obj_t* saverGroup_{nullptr};
+  lv_obj_t* saverClock_{nullptr};
+  lv_obj_t* saverDate_{nullptr};
+  uint32_t lastTouchAt_{0};
+  uint32_t saverUpdatedAt_{0};
+  uint32_t saverMovedAt_{0};
+  uint8_t saverPosition_{0};
+  bool startupComplete_{false};
+  bool playbackActive_{false};
+  bool saverAutoActive_{false};
+  bool saverBlank_{false};
+  uint8_t backlightLevel_{204};
+  uint32_t lastFadeAt_{0};
+  bool dimmed_{false};
+  bool saverTouch_{false};
   uint8_t brightness_{204};
   bool backlightDeferred_{false};
   bool axsVuFrameReady_{false};
@@ -167,11 +206,11 @@ class DisplayManager {
   bool diagnosticsVisible_{false};
   bool touchActive_{false};
   bool volumeSwipe_{false};
+  bool popupTouch_{false};
   bool verticalSwipe_{false};
   bool openSelectorPending_{false};
   int32_t touchStartX_{0};
   int32_t touchStartY_{0};
-  int32_t lastSwipeX_{0};
   int32_t lastSelectorTouchY_{0};
   uint32_t selectorTouchStartAt_{0};
   lv_obj_t* selectorOverlay_{nullptr};

@@ -6,6 +6,10 @@
 #include <esp_heap_caps.h>
 
 #include "options.h"
+#include "../time/DateNameday.h"
+#include <time.h>
+
+LV_FONT_DECLARE(lv_font_arimo_clock_96);
 
 #ifndef AXS_VU_PHYSICAL_FPS
 #define AXS_VU_PHYSICAL_FPS 0
@@ -179,6 +183,7 @@ bool DisplayManager::begin(const NowPlayingActions& actions) {
 
   presets_.begin();
   screen_.create(fonts_, actions);
+  screen_.setBrightnessIndicator(brightness_);
   screen_.setBootOverlayActive(true);
   configureScreenNativeHooks();
   screen_.setVisualizerMode(visualizerMode_);
@@ -191,17 +196,40 @@ bool DisplayManager::begin(const NowPlayingActions& actions) {
   // az audio be tudja tölteni az induló tartalékot anélkül, hogy a panel
   // inicializálási vagy AXS QSPI útját módosítanánk.
   showBootLogo();
-  previousTick_ = millis();
+  Preferences prefs;
+  if (prefs.begin("screensaver", true)) {
+    // The visible screen is transient; every boot starts on the radio UI.
+    saver_.active = false;
+    saver_.color = prefs.getUInt("color", 0xffffff) & 0xffffff;
+    saver_.playingEnabled = prefs.getBool("play_on", false);
+    saver_.playingBlank = prefs.getBool("play_blank", false);
+    saver_.playingDelaySeconds = constrain(prefs.getUShort("play_delay", 20), 1, 3600);
+    saver_.stoppedEnabled = prefs.getBool("stop_on", false);
+    saver_.stoppedBlank = prefs.getBool("stop_blank", false);
+    saver_.stoppedDelaySeconds = constrain(prefs.getUShort("stop_delay", 20), 1, 3600);
+    saver_.dimEnabled = prefs.getBool("dim", false);
+    saver_.dimDelaySeconds = constrain(prefs.getUShort("delay", 60), 1, 3600);
+    saver_.dimPercent = constrain(prefs.getUChar("percent", 30), 1, 100);
+    prefs.end();
+  }
+  lastTouchAt_ = previousTick_ = millis();
   return true;
 }
 
 void DisplayManager::finishStartupBootLogo() {
   releaseBootLogo();
   screen_.setBootOverlayActive(false);
+  touchActivity();
+}
+
+void DisplayManager::completeStartup() {
+  startupComplete_ = true;
+  touchActivity();
 }
 
 void DisplayManager::loop() {
   const uint32_t now = millis();
+  updateSaver(now);
   lv_tick_inc(now - previousTick_);
   previousTick_ = now;
   if (now - lastLvglRunAt_ >= kLvglRunIntervalMs) {
@@ -209,7 +237,7 @@ void DisplayManager::loop() {
     lv_timer_handler();
 #if DISPLAY_PROFILE_AXS15231B && AXS_FACTORY_DIRECT_LVGL
     if (backlightDeferred_) {
-      ledcWrite(BRIGHTNESS_PIN, brightness_);
+      ledcWrite(BRIGHTNESS_PIN, backlightLevel_);
       backlightDeferred_ = false;
     }
 #endif
@@ -484,6 +512,7 @@ void DisplayManager::update(const AudioSnapshot& audio,
     if (screenMode_ == ScreenMode::WifiSetup) {
       lv_obj_clean(lv_screen_active());
       screen_.create(fonts_, actions_);
+      screen_.setBrightnessIndicator(brightness_);
       configureScreenNativeHooks();
       screen_.setVisualizerMode(visualizerMode_);
       screen_.setHeaderIpVisible(headerIpVisible_);
@@ -719,6 +748,15 @@ void DisplayManager::showMaintenance() {
   resetStationSelector();
   resetPresets();
   screenMode_ = ScreenMode::Maintenance;
+  saverAutoActive_ = false;
+  saverBlank_ = false;
+  dimmed_ = false;
+  if (saverOverlay_) {
+    lv_obj_delete(saverOverlay_);
+    saverOverlay_ = saverGroup_ = saverClock_ = saverDate_ = nullptr;
+  }
+  backlightLevel_ = brightness_;
+  if (!backlightDeferred_) ledcWrite(BRIGHTNESS_PIN, backlightLevel_);
 #if DISPLAY_PROFILE_AXS15231B && AXS_FACTORY_DIRECT_LVGL
   // AXS retains a full-height source for the native VU transport.  While the
   // maintenance screen is rendered, do not composite its last VU pixels into
@@ -815,12 +853,146 @@ void DisplayManager::showWifiSetup(const String& address) {
 }
 
 bool DisplayManager::visualizerActive() const {
-  return !selectorActive_ && !presetActive_ && !sourceOverlay_ && screen_.visualizerActive();
+  return screenMode_ == ScreenMode::Normal && !saverOverlay_ && !selectorActive_ && !presetActive_ && !sourceOverlay_ && screen_.visualizerActive();
+}
+
+
+void DisplayManager::touchActivity() {
+  lastTouchAt_ = millis();
+  dimmed_ = false;
+}
+
+void DisplayManager::inputActivity() {
+  touchActivity();
+  if (saver_.active || saverAutoActive_) setSaverActive(false);
+}
+
+void DisplayManager::setPlaybackActive(bool active) {
+  if (playbackActive_ == active) return;
+  playbackActive_ = active;
+  saverAutoActive_ = false;
+  saverBlank_ = false;
+  lastTouchAt_ = millis();
+}
+
+void DisplayManager::setSaverActive(bool active) {
+  saverAutoActive_ = false;
+  saverBlank_ = false;
+  saver_.active = active;
+  touchActivity();
+}
+
+void DisplayManager::setSaverConfig(SaverConfig config) {
+  config.color &= 0xffffff;
+  config.playingDelaySeconds = constrain(config.playingDelaySeconds, 1, 3600);
+  config.stoppedDelaySeconds = constrain(config.stoppedDelaySeconds, 1, 3600);
+  config.dimDelaySeconds = constrain(config.dimDelaySeconds, 1, 3600);
+  config.dimPercent = constrain(config.dimPercent, 1, 100);
+  saverAutoActive_ = false;
+  saverBlank_ = false;
+  saver_ = config;
+  Preferences prefs;
+  if (prefs.begin("screensaver", false)) {
+    prefs.putUInt("color", saver_.color);
+    prefs.putBool("play_on", saver_.playingEnabled);
+    prefs.putBool("play_blank", saver_.playingBlank);
+    prefs.putUShort("play_delay", saver_.playingDelaySeconds);
+    prefs.putBool("stop_on", saver_.stoppedEnabled);
+    prefs.putBool("stop_blank", saver_.stoppedBlank);
+    prefs.putUShort("stop_delay", saver_.stoppedDelaySeconds);
+    prefs.putBool("dim", saver_.dimEnabled);
+    prefs.putUShort("delay", saver_.dimDelaySeconds);
+    prefs.putUChar("percent", saver_.dimPercent);
+    prefs.end();
+  }
+  touchActivity();
+  if (saverClock_) lv_obj_set_style_text_color(saverClock_, lv_color_hex(saver_.color), 0);
+  if (saverDate_) lv_obj_set_style_text_color(saverDate_, lv_color_hex(saver_.color), 0);
+}
+
+void DisplayManager::updateSaver(uint32_t now) {
+  const bool normal = startupComplete_ && screenMode_ == ScreenMode::Normal && !bootLogoOverlay_;
+  const bool canAuto = normal && !selectorActive_ && !presetActive_ && !sourceOverlay_;
+  if (!canAuto && !saverAutoActive_) lastTouchAt_ = now;
+  const uint32_t idle = now - lastTouchAt_;
+  const bool autoEnabled = playbackActive_ ? saver_.playingEnabled : saver_.stoppedEnabled;
+  const uint16_t autoDelay = playbackActive_ ? saver_.playingDelaySeconds : saver_.stoppedDelaySeconds;
+  if (canAuto && !saver_.active && !saverAutoActive_ && autoEnabled &&
+      idle >= static_cast<uint32_t>(autoDelay) * 1000U) {
+    saverAutoActive_ = true;
+    saverBlank_ = playbackActive_ ? saver_.playingBlank : saver_.stoppedBlank;
+  }
+  if (!normal) {
+    saverAutoActive_ = false;
+    saverBlank_ = false;
+  }
+  dimmed_ = normal && saver_.dimEnabled && idle >= static_cast<uint32_t>(saver_.dimDelaySeconds) * 1000U;
+  const bool show = normal && (saver_.active || saverAutoActive_);
+  const uint8_t target = (show && saverBlank_) ? 0 : dimmed_
+      ? static_cast<uint32_t>(brightness_) * saver_.dimPercent / 100U : brightness_;
+  if (show && saverBlank_) {
+    if (backlightLevel_ != 0) { backlightLevel_ = 0; if (!backlightDeferred_) ledcWrite(BRIGHTNESS_PIN, 0); }
+  } else if (backlightLevel_ != target && now - lastFadeAt_ >= 20) {
+    lastFadeAt_ = now;
+    if (backlightLevel_ < target) backlightLevel_ = min<int>(target, backlightLevel_ + 4);
+    else backlightLevel_ = max<int>(target, backlightLevel_ - 4);
+    if (!backlightDeferred_) ledcWrite(BRIGHTNESS_PIN, backlightLevel_);
+  }
+  if (!show && saverOverlay_) {
+    lv_obj_delete(saverOverlay_); saverOverlay_ = saverGroup_ = saverClock_ = saverDate_ = nullptr;
+    lv_obj_invalidate(lv_screen_active());
+  }
+  if (!show) return;
+  if (!saverOverlay_) {
+    saverOverlay_ = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(saverOverlay_, kWidth, kHeight); lv_obj_set_pos(saverOverlay_, 0, 0);
+    lv_obj_set_style_bg_color(saverOverlay_, lv_color_hex(0), 0);
+    lv_obj_set_style_bg_opa(saverOverlay_, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(saverOverlay_, 0, 0); lv_obj_set_style_radius(saverOverlay_, 0, 0);
+    lv_obj_set_style_pad_all(saverOverlay_, 0, 0); lv_obj_clear_flag(saverOverlay_, LV_OBJ_FLAG_SCROLLABLE);
+    saverGroup_ = lv_obj_create(saverOverlay_); lv_obj_set_size(saverGroup_, 360, 160);
+    lv_obj_set_style_bg_opa(saverGroup_, LV_OPA_TRANSP, 0); lv_obj_set_style_border_width(saverGroup_, 0, 0);
+    lv_obj_set_style_pad_all(saverGroup_, 0, 0); lv_obj_clear_flag(saverGroup_, LV_OBJ_FLAG_SCROLLABLE);
+    saverClock_ = lv_label_create(saverGroup_); lv_obj_set_width(saverClock_, 360);
+    lv_obj_set_style_text_align(saverClock_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(saverClock_, &lv_font_arimo_clock_96, 0);
+    lv_obj_set_style_text_color(saverClock_, lv_color_hex(saver_.color), 0);
+    saverDate_ = lv_label_create(saverGroup_); lv_obj_set_pos(saverDate_, 0, 115); lv_obj_set_width(saverDate_, 360);
+    lv_obj_set_style_text_align(saverDate_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(saverDate_, fonts_.regular(), 0);
+    lv_obj_set_style_text_color(saverDate_, lv_color_hex(saver_.color), 0);
+    saverMovedAt_ = now; saverUpdatedAt_ = now - 1000; saverPosition_ = 0; lv_obj_set_pos(saverGroup_, 60, 80);
+  }
+  if (saverBlank_) lv_obj_add_flag(saverGroup_, LV_OBJ_FLAG_HIDDEN);
+  else lv_obj_remove_flag(saverGroup_, LV_OBJ_FLAG_HIDDEN);
+  if (saverBlank_) return;
+  if (now - saverMovedAt_ >= 30000) {
+    saverMovedAt_ = now;
+    static const int16_t positions[][2] = {{60,80},{30,45},{80,110},{40,105},{90,50},{20,75}};
+    saverPosition_ = (saverPosition_ + 1) % (sizeof(positions) / sizeof(positions[0]));
+    lv_obj_set_pos(saverGroup_, positions[saverPosition_][0], positions[saverPosition_][1]);
+  }
+  if (now - saverUpdatedAt_ >= 1000) {
+    saverUpdatedAt_ = now; tm local{};
+    if (getLocalTime(&local, 5)) {
+      char value[8]; snprintf(value, sizeof(value), "%02d:%02d", local.tm_hour, local.tm_min);
+      if (strcmp(lv_label_get_text(saverClock_), value) != 0) lv_label_set_text(saverClock_, value);
+      const String date = DateNameday::formatDatePart(local);
+      if (date != lv_label_get_text(saverDate_)) lv_label_set_text(saverDate_, date.c_str());
+    } else {
+      if (strcmp(lv_label_get_text(saverClock_), "--:--") != 0) lv_label_set_text(saverClock_, "--:--");
+      if (*lv_label_get_text(saverDate_)) lv_label_set_text(saverDate_, "");
+    }
+  }
 }
 
 void DisplayManager::setBrightness(uint8_t value) {
   brightness_ = value;
-  ledcWrite(BRIGHTNESS_PIN, brightness_);
+  if (lvDisplay_ && screenMode_ == ScreenMode::Normal) screen_.setBrightnessIndicator(value);
+  if (!dimmed_ && !saverBlank_) {
+    backlightLevel_ = brightness_;
+    if (!backlightDeferred_) ledcWrite(BRIGHTNESS_PIN, backlightLevel_);
+  }
 }
 
 uint8_t DisplayManager::brightness() const { return brightness_; }
@@ -865,7 +1037,7 @@ void DisplayManager::flush(lv_display_t* display, const lv_area_t* area,
   lv_display_flush_ready(display);
 }
 
-void DisplayManager::readTouch(lv_indev_t*, lv_indev_data_t* data) {
+void DisplayManager::readTouch(lv_indev_t* input, lv_indev_data_t* data) {
 #if !TOUCH_ENABLED
   data->state = LV_INDEV_STATE_RELEASED;
   return;
@@ -875,16 +1047,27 @@ void DisplayManager::readTouch(lv_indev_t*, lv_indev_data_t* data) {
   uint16_t y = 0;
   if (instance_->device_.getTouch(&x, &y)) {
     if (!instance_->touchActive_) {
+      instance_->touchActivity();
+      instance_->saverTouch_ = instance_->saverOverlay_ != nullptr;
+      instance_->popupTouch_ = !instance_->saverTouch_ && instance_->screenMode_ == ScreenMode::Normal &&
+          !instance_->bootLogoOverlay_ && !instance_->selectorActive_ && !instance_->presetActive_ &&
+          !instance_->sourceOverlay_ && instance_->screen_.volumePopupVisible();
       instance_->touchActive_ = true;
       instance_->volumeSwipe_ = false;
       instance_->verticalSwipe_ = false;
       instance_->touchStartX_ = x;
       instance_->touchStartY_ = y;
-      instance_->lastSwipeX_ = x;
       instance_->lastSelectorTouchY_ = y;
       instance_->selectorTouchStartAt_ = millis();
     }
 
+    // A held touch is activity too, including a long slider adjustment.
+    instance_->lastTouchAt_ = millis();
+    if (instance_->saverTouch_) {
+      data->state = LV_INDEV_STATE_RELEASED;
+      return;
+    }
+    if (instance_->popupTouch_ || instance_->volumeSwipe_) instance_->screen_.keepVolumePopupOpen();
     const int32_t totalX = static_cast<int32_t>(x) - instance_->touchStartX_;
     const int32_t totalY = static_cast<int32_t>(y) - instance_->touchStartY_;
     if (instance_->selectorActive_ && !instance_->presetActive_) {
@@ -905,7 +1088,9 @@ void DisplayManager::readTouch(lv_indev_t*, lv_indev_data_t* data) {
         instance_->moveStationSelector(static_cast<int8_t>(-steps));
         instance_->lastSelectorTouchY_ += steps * kStationScrollStep;
       }
-    } else if (!instance_->selectorActive_ && !instance_->presetActive_ && !instance_->sourceOverlay_) {
+    } else if (!instance_->popupTouch_ && instance_->screenMode_ == ScreenMode::Normal &&
+               !instance_->bootLogoOverlay_ && !instance_->selectorActive_ &&
+               !instance_->presetActive_ && !instance_->sourceOverlay_) {
       if (!instance_->volumeSwipe_ && !instance_->verticalSwipe_ &&
           abs(totalY) >= kVerticalSwipeThreshold &&
           abs(totalY) > abs(totalX)) {
@@ -915,17 +1100,10 @@ void DisplayManager::readTouch(lv_indev_t*, lv_indev_data_t* data) {
       if (!instance_->volumeSwipe_ && !instance_->verticalSwipe_ &&
           abs(totalX) >= 18 && abs(totalX) > abs(totalY)) {
         instance_->volumeSwipe_ = true;
-        instance_->lastSwipeX_ = instance_->touchStartX_;
-      }
-
-      if (instance_->volumeSwipe_) {
-        const int32_t movement =
-            static_cast<int32_t>(x) - instance_->lastSwipeX_;
-        const int8_t steps = static_cast<int8_t>(movement / 22);
-        if (steps != 0 && instance_->actions_.adjustVolume) {
-          instance_->actions_.adjustVolume(instance_->actions_.context, steps);
-          instance_->lastSwipeX_ += static_cast<int32_t>(steps) * 22;
-        }
+        instance_->screen_.showVolumePopup();
+        // The opening swipe must not click the object it started on or be
+        // interpreted as a drag on either slider. A new touch edits a slider.
+        lv_indev_wait_release(input);
       }
     }
 
@@ -933,11 +1111,29 @@ void DisplayManager::readTouch(lv_indev_t*, lv_indev_data_t* data) {
     data->point.x = x;
     data->point.y = y;
   } else {
+    if (instance_->touchActive_ && instance_->saverTouch_) {
+      instance_->saverTouch_ = false;
+      instance_->touchActive_ = false;
+      instance_->setSaverActive(false);
+      data->state = LV_INDEV_STATE_RELEASED;
+      return;
+    }
+    if (instance_->touchActive_ && !instance_->popupTouch_ && !instance_->volumeSwipe_ && !instance_->verticalSwipe_ &&
+        !instance_->selectorActive_ && !instance_->presetActive_ && !instance_->sourceOverlay_ &&
+        instance_->screenMode_ == ScreenMode::Normal &&
+        instance_->touchStartX_ >= 350 && instance_->touchStartY_ >= 282) {
+      instance_->setSaverActive(true);
+      instance_->touchActive_ = false;
+      data->state = LV_INDEV_STATE_RELEASED;
+      return;
+    }
     if (instance_->touchActive_ && instance_->verticalSwipe_ &&
         !instance_->selectorActive_ && !instance_->presetActive_ && !instance_->sourceOverlay_) {
       instance_->openSelectorPending_ = true;
     }
+    if (instance_->popupTouch_) instance_->screen_.keepVolumePopupOpen();
     instance_->touchActive_ = false;
+    instance_->popupTouch_ = false;
     instance_->volumeSwipe_ = false;
     instance_->verticalSwipe_ = false;
     data->state = LV_INDEV_STATE_RELEASED;
