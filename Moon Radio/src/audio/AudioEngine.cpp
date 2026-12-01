@@ -525,6 +525,12 @@ void AudioEngine::stop() {
   stateCode_ = "STOP";
 }
 
+void AudioEngine::stopAndKeepPaused() {
+  stop();
+  consumeEndOfFile();
+  paused_ = true;
+}
+
 bool AudioEngine::togglePause() {
   lockAudio();
   const bool toggled = audio_.pauseResume();

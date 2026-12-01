@@ -147,7 +147,7 @@ fs::FS& SdLibrary::filesystem() {
 }
 
 bool SdLibrary::list(const String& path, size_t offset,
-                     std::vector<Entry>& entries, bool& more) {
+                     std::vector<Entry>& entries, bool& more, bool includeAll) {
   entries.clear();
   more = false;
   String normalized;
@@ -159,10 +159,12 @@ bool SdLibrary::list(const String& path, size_t offset,
     String name = file.name();
     name = name.substring(name.lastIndexOf('/') + 1);
     const bool folder = file.isDirectory();
-    if (name.startsWith(".") || (!folder && !supported(name))) continue;
+    if (name.startsWith(".moon-sd-")) continue;
+    if (!includeAll && (name.startsWith(".") || (!folder && !supported(name)))) continue;
     if (skipped++ < offset) continue;
     if (entries.size() == 64) { more = true; break; }
-    entries.push_back({name, (normalized == "/" ? "" : normalized) + "/" + name, folder});
+    entries.push_back({name, (normalized == "/" ? "" : normalized) + "/" + name, folder,
+                       folder ? 0 : file.size()});
   }
   return true;
 }

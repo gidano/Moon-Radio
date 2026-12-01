@@ -31,6 +31,9 @@ class AudioEngine {
   bool connectFile(fs::FS& fs, const String& path, int32_t seconds = -1);
   bool speak(const String& text, const String& lang);
   void stop();
+  // End temporary speech without treating the prior silent state as a stream
+  // failure. Play reconnects the selected source when explicitly requested.
+  void stopAndKeepPaused();
   bool togglePause();
   void setVolume(uint8_t volume);
   void setConnectionError(const char* message);
