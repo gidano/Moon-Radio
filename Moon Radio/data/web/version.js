@@ -1,4 +1,4 @@
-window.MOON_RADIO_VERSION = "0.5.1";
+window.MOON_RADIO_VERSION = "0.5.2";
 
 (function () {
   function applyVersion() {

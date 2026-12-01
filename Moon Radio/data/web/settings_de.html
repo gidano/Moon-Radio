@@ -212,6 +212,46 @@
             </div>
         </div>
 
+        <div class="panel collapsed" id="panel-wifi">
+            <div class="panel-header"><h2>WLAN-Netzwerke</h2><button class="toggle-btn" type="button" onclick="togglePanel('panel-wifi', this); if (!wifiNetworksLoaded) loadWifiNetworks()">Öffnen</button></div>
+            <div class="panel-body"><div class="grid">
+                <div class="hint">Das Radio versucht die Netzwerke beim Start in dieser Reihenfolge. Das erste Netzwerk hat Vorrang; Änderungen gelten nach dem Neustart.</div>
+                <div class="hint">Leer lassen, um das gespeicherte Passwort zu behalten. Für neue oder umbenannte Netzwerke ein Passwort eingeben oder ein offenes Netzwerk wählen. Zum Entfernen die Ersatz-SSID leeren.</div>
+                <div class="grid" style="padding:12px; border:1px solid #334155; border-radius:10px">
+                    <strong>1. Primäres Netzwerk</strong>
+                    <label>Netzwerkname (SSID)<input id="wifiSsid0" type="text" maxlength="32" autocomplete="off"></label>
+                    <label>Passwort<input id="wifiPassword0" type="password" maxlength="64" autocomplete="new-password"></label>
+                    <label class="checkbox-row"><input id="wifiOpen0" type="checkbox" onchange="toggleWifiOpen(0)">Offenes Netzwerk (ohne Passwort)</label>
+                </div>
+                <div class="grid" style="padding:12px; border:1px solid #334155; border-radius:10px">
+                    <strong>2. Ersatznetzwerk 1</strong>
+                    <label>Netzwerkname (SSID)<input id="wifiSsid1" type="text" maxlength="32" autocomplete="off"></label>
+                    <label>Passwort<input id="wifiPassword1" type="password" maxlength="64" autocomplete="new-password"></label>
+                    <label class="checkbox-row"><input id="wifiOpen1" type="checkbox" onchange="toggleWifiOpen(1)">Offenes Netzwerk (ohne Passwort)</label>
+                </div>
+                <div class="grid" style="padding:12px; border:1px solid #334155; border-radius:10px">
+                    <strong>3. Ersatznetzwerk 2</strong>
+                    <label>Netzwerkname (SSID)<input id="wifiSsid2" type="text" maxlength="32" autocomplete="off"></label>
+                    <label>Passwort<input id="wifiPassword2" type="password" maxlength="64" autocomplete="new-password"></label>
+                    <label class="checkbox-row"><input id="wifiOpen2" type="checkbox" onchange="toggleWifiOpen(2)">Offenes Netzwerk (ohne Passwort)</label>
+                </div>
+                <div class="grid" style="padding:12px; border:1px solid #334155; border-radius:10px">
+                    <strong>4. Ersatznetzwerk 3</strong>
+                    <label>Netzwerkname (SSID)<input id="wifiSsid3" type="text" maxlength="32" autocomplete="off"></label>
+                    <label>Passwort<input id="wifiPassword3" type="password" maxlength="64" autocomplete="new-password"></label>
+                    <label class="checkbox-row"><input id="wifiOpen3" type="checkbox" onchange="toggleWifiOpen(3)">Offenes Netzwerk (ohne Passwort)</label>
+                </div>
+                <div class="grid" style="padding:12px; border:1px solid #334155; border-radius:10px">
+                    <strong>5. Ersatznetzwerk 4</strong>
+                    <label>Netzwerkname (SSID)<input id="wifiSsid4" type="text" maxlength="32" autocomplete="off"></label>
+                    <label>Passwort<input id="wifiPassword4" type="password" maxlength="64" autocomplete="new-password"></label>
+                    <label class="checkbox-row"><input id="wifiOpen4" type="checkbox" onchange="toggleWifiOpen(4)">Offenes Netzwerk (ohne Passwort)</label>
+                </div>
+                <button id="wifiNetworksSave" type="button" onclick="saveWifiNetworks()" disabled>WLAN-Netzwerke speichern</button>
+                <div id="wifiNetworksMessage" class="status" role="status"></div>
+            </div></div>
+        </div>
+
         <div class="panel collapsed" id="panel-time">
             <div class="panel-header">
                 <h2>Zeit</h2>
@@ -232,6 +272,7 @@
                     <div>
                         <label for="timezoneValue">Eigener Zeitzonenwert</label>
                         <input id="timezoneValue" maxlength="96" placeholder="CET-1CEST,M3.5.0,M10.5.0/3">
+                        <div class="hint">Das Radio versucht, die Uhr beim Start, nach einer erneuten Verbindung und alle 30 Minuten per NTP zu synchronisieren.</div>
                     </div>
                 </div>
             </div>
@@ -347,6 +388,27 @@
             </div>
         </div>
 
+        <div class="panel collapsed" id="panel-screensaver">
+            <div class="panel-header"><h2>Bildschirmschoner</h2><button class="toggle-btn" type="button" onclick="loadSaver(); togglePanel('panel-screensaver', this)">Öffnen</button></div>
+            <div class="panel-body"><div class="grid">
+                <label class="checkbox-row"><input id="saverActive" type="checkbox">Uhr jetzt anzeigen</label>
+                <div><label for="saverColor">Farbe von Uhr und Datum</label><input id="saverColor" type="color" value="#ffffff" style="width:56px; height:36px; padding:3px; cursor:pointer"></div>
+                <strong>Ohne Wiedergabe</strong>
+                <label class="checkbox-row"><input id="saverStopped" type="checkbox">Automatischer Bildschirmschoner</label>
+                <label class="checkbox-row"><input id="saverStoppedBlank" type="checkbox">Bildschirm ausschalten</label>
+                <label>Verzögerung (Sekunden)<input id="saverStoppedDelay" type="number" min="1" max="3600" value="20"></label>
+                <strong>Während der Wiedergabe</strong>
+                <label class="checkbox-row"><input id="saverPlaying" type="checkbox">Automatischer Bildschirmschoner</label>
+                <label class="checkbox-row"><input id="saverPlayingBlank" type="checkbox">Bildschirm ausschalten</label>
+                <label>Verzögerung (Sekunden)<input id="saverPlayingDelay" type="number" min="1" max="3600" value="20"></label>
+                <strong>Automatisch dimmen</strong>
+                <label class="checkbox-row"><input id="saverDim" type="checkbox">Automatisch dimmen</label>
+                <label>Verzögerung (Sekunden)<input id="saverDelay" type="number" min="1" max="3600" value="60"></label>
+                <label>Verbleibende Helligkeit (%)<input id="saverPercent" type="number" min="1" max="100" value="30"></label>
+                <button type="button" onclick="saveSaver()">Speichern</button><div id="saverMessage" class="status"></div>
+            </div></div>
+        </div>
+
         <div class="panel collapsed" id="panel-clocktts">
             <div class="panel-header">
                 <h2>Google TTS</h2>
@@ -453,6 +515,87 @@
     </div>
 
     <script>
+        let wifiNetworksLoaded = false;
+        let wifiSavedNetworks = [];
+        function toggleWifiOpen(index) {
+            document.getElementById('wifiPassword' + index).disabled = document.getElementById('wifiOpen' + index).checked;
+        }
+        async function loadWifiNetworks() {
+            wifiNetworksLoaded = false;
+            const el = id => document.getElementById(id);
+            el('wifiNetworksSave').disabled = true;
+            try {
+                const response = await fetch('/api/wifi/networks', {cache:'no-store'});
+                if (!response.ok) throw Error();
+                const data = await response.json();
+                if (data.overflow) { el('wifiNetworksMessage').textContent = "Mehr als fünf Netzwerke vorhanden; bitte zuerst wifi.txt bearbeiten."; return; }
+                wifiSavedNetworks = data.networks;
+                for (let i = 0; i < 5; ++i) {
+                    const saved = wifiSavedNetworks[i];
+                    el('wifiSsid' + i).value = saved ? saved.ssid : '';
+                    el('wifiPassword' + i).value = '';
+                    el('wifiPassword' + i).placeholder = saved && saved.hasPassword ? "Leer lassen zum Beibehalten" : "Passwort eingeben";
+                    el('wifiOpen' + i).checked = !!(saved && !saved.hasPassword);
+                    toggleWifiOpen(i);
+                }
+                wifiNetworksLoaded = true; el('wifiNetworksSave').disabled = false;
+            } catch (_) { el('wifiNetworksMessage').textContent = "Netzwerke konnten nicht geladen werden."; }
+        }
+        async function saveWifiNetworks() {
+            const el = id => document.getElementById(id);
+            if (!wifiNetworksLoaded) return;
+            const form = new URLSearchParams();
+            for (let i = 0; i < 5; ++i) {
+                const ssid = el('wifiSsid' + i).value;
+                const enteredPassword = el('wifiPassword' + i).value;
+                const open = el('wifiOpen' + i).checked;
+                const previous = wifiSavedNetworks[i];
+                if (i === 0 && !ssid) { el('wifiNetworksMessage').textContent = "Die primäre SSID ist erforderlich."; return; }
+                const keep = !!(ssid && previous && previous.ssid === ssid && previous.hasPassword && !open && !enteredPassword);
+                if (ssid && !keep && !open && !enteredPassword) { el('wifiNetworksMessage').textContent = "Für neue oder umbenannte Netzwerke ein Passwort eingeben oder ein offenes Netzwerk wählen."; return; }
+                form.set('ssid' + i, ssid);
+                form.set('password' + i, ssid && !open ? enteredPassword : '');
+                form.set('original' + i, previous ? previous.ssid : '');
+                form.set('keep' + i, keep ? '1' : '0');
+            }
+            el('wifiNetworksSave').disabled = true;
+            try {
+                const response = await fetch('/api/wifi/networks', {method:'POST', body:form});
+                if (!response.ok) throw Error();
+                await loadWifiNetworks();
+                if (wifiNetworksLoaded && !el('wifiNetworksSave').disabled) el('wifiNetworksMessage').textContent = "Gespeichert. Die neue Reihenfolge gilt nach dem nächsten Neustart.";
+            } catch (_) { el('wifiNetworksMessage').textContent = "Speichern fehlgeschlagen. Bitte Eingaben prüfen."; el('wifiNetworksSave').disabled = false; }
+        }
+        loadWifiNetworks();
+
+        let saverManualActive = false, saverInitiallyVisible = false;
+        async function loadSaver() {
+            try { const r = await fetch('/api/screensaver'); if (!r.ok) throw Error(); const c = await r.json();
+                const v = id => document.getElementById(id);
+                saverManualActive = c.active; saverInitiallyVisible = c.visible;
+                v('saverActive').checked = c.visible;
+                v('saverColor').value = '#' + Number(c.color).toString(16).padStart(6, '0');
+                v('saverStopped').checked = c.stoppedEnabled; v('saverStoppedBlank').checked = c.stoppedBlank;
+                v('saverStoppedDelay').value = c.stoppedDelay;
+                v('saverPlaying').checked = c.playingEnabled; v('saverPlayingBlank').checked = c.playingBlank;
+                v('saverPlayingDelay').value = c.playingDelay;
+                v('saverDim').checked = c.dimEnabled; v('saverDelay').value = c.delay; v('saverPercent').value = c.percent;
+            } catch (_) { document.getElementById('saverMessage').textContent = 'Speichern fehlgeschlagen'; }
+        }
+        async function saveSaver() {
+            const v = id => document.getElementById(id);
+            const flag = id => v(id).checked ? '1' : '0';
+            const form = new URLSearchParams({
+                active: v('saverActive').checked === saverInitiallyVisible ? (saverManualActive ? '1' : '0') : flag('saverActive'), color: v('saverColor').value.slice(1),
+                stoppedEnabled: flag('saverStopped'), stoppedBlank: flag('saverStoppedBlank'), stoppedDelay: v('saverStoppedDelay').value,
+                playingEnabled: flag('saverPlaying'), playingBlank: flag('saverPlayingBlank'), playingDelay: v('saverPlayingDelay').value,
+                dimEnabled: flag('saverDim'), delay: v('saverDelay').value, percent: v('saverPercent').value
+            });
+            try { const r = await fetch('/api/screensaver', {method:'POST', body:form}); if (!r.ok) throw Error(); await loadSaver(); v('saverMessage').textContent = 'Gespeichert'; }
+            catch (_) { v('saverMessage').textContent = 'Speichern fehlgeschlagen'; }
+        }
+        loadSaver();
+
         let currentBackgroundPath = '';
         const currentWebLanguage = 'de';
         const webLanguagePaths = {
