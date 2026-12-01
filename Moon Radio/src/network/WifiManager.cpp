@@ -5,6 +5,7 @@
 namespace {
 
 constexpr const char* kCredentialsPath = "/wifi.txt";
+constexpr const char* kCredentialsTempPath = "/wifi.txt.tmp";
 constexpr const char* kHostname = "lvgl-radio";
 constexpr const char* kAccessPointName = "Moon-Radio-Setup";
 constexpr int32_t kRssiDisconnected = -100;
@@ -29,7 +30,7 @@ void safeSoftApDisconnect(bool wifioff = false) {
 bool readNonEmptyLine(File& file, String& result) {
   while (file.available()) {
     result = file.readStringUntil('\n');
-    result.trim();
+    if (result.endsWith("\r")) result.remove(result.length() - 1);
     if (!result.isEmpty()) return true;
   }
   result = "";
@@ -39,7 +40,7 @@ bool readNonEmptyLine(File& file, String& result) {
 }  // namespace
 
 WifiManager::WifiManager(fs::FS& filesystem) : filesystem_(filesystem) {
-  credentials_.reserve(4);
+  credentials_.reserve(kMaxNetworks);
 }
 
 bool WifiManager::findAccessPoint(const String& ssid,
@@ -84,20 +85,74 @@ bool WifiManager::findAccessPoint(const String& ssid,
   return channel > 0;
 }
 
-bool WifiManager::loadCredentials() {
-  credentials_.clear();
+bool WifiManager::savedNetworks(std::vector<Network>& networks) {
+  networks.clear();
   File file = filesystem_.open(kCredentialsPath, FILE_READ);
-  if (!file) return false;
-
+  if (!file) return !filesystem_.exists(kCredentialsPath);
   while (file.available()) {
     String ssid;
     if (!readNonEmptyLine(file, ssid)) break;
     String password = file.readStringUntil('\n');
-    password.trim();
-    credentials_.push_back({ssid, password});
+    if (password.endsWith("\r")) password.remove(password.length() - 1);
+    networks.push_back({ssid, password});
   }
   file.close();
+  return true;
+}
+
+bool WifiManager::loadCredentials() {
+  if (!savedNetworks(credentials_)) return false;
   return !credentials_.empty();
+}
+
+bool WifiManager::writeCredentials(const std::vector<Credential>& credentials) {
+  File file = filesystem_.open(kCredentialsTempPath, FILE_WRITE);
+  if (!file) return false;
+  bool ok = true;
+  for (const auto& network : credentials) {
+    if (file.print(network.ssid) != network.ssid.length() || file.print("\n") != 1 ||
+        file.print(network.password) != network.password.length() || file.print("\n") != 1) {
+      ok = false;
+      break;
+    }
+  }
+  file.flush();
+  if (file.getWriteError()) ok = false;
+  file.close();
+  if (!ok || !filesystem_.rename(kCredentialsTempPath, kCredentialsPath)) {
+    filesystem_.remove(kCredentialsTempPath);
+    return false;
+  }
+  return true;
+}
+
+bool WifiManager::saveNetworks(const std::array<NetworkEdit, kMaxNetworks>& edits) {
+  std::vector<Network> oldNetworks;
+  if (!savedNetworks(oldNetworks) || oldNetworks.size() > kMaxNetworks) return false;
+  std::vector<Credential> updated;
+  updated.reserve(kMaxNetworks);
+  for (size_t i = 0; i < edits.size(); ++i) {
+    const auto& edit = edits[i];
+    if (edit.ssid.isEmpty()) {
+      if (i == 0 || !edit.password.isEmpty() || edit.keepPassword) return false;
+      continue;
+    }
+    if (edit.ssid.length() > 32 || edit.ssid.indexOf('\r') >= 0 || edit.ssid.indexOf('\n') >= 0 ||
+        edit.password.indexOf('\r') >= 0 || edit.password.indexOf('\n') >= 0) return false;
+    String password = edit.password;
+    if (edit.keepPassword) {
+      if (!password.isEmpty() || i >= oldNetworks.size() || oldNetworks[i].ssid != edit.originalSsid ||
+          edit.ssid != edit.originalSsid) return false;
+      password = oldNetworks[i].password;
+    }
+    if (password.length() > 64) return false;
+    if (password.length() == 64) {
+      for (size_t j = 0; j < password.length(); ++j)
+        if (!isxdigit(static_cast<unsigned char>(password[j]))) return false;
+    }
+    updated.push_back({edit.ssid, password});
+  }
+  return !updated.empty() && writeCredentials(updated);
 }
 
 bool WifiManager::tryConnect(const Credential& credential,
@@ -211,16 +266,12 @@ void WifiManager::loop() {
 
   if (now - lastReconnectAttempt_ < kReconnectIntervalMs) return;
   lastReconnectAttempt_ = now;
-  bool connectedNow = false;
-  for (const Credential& credential : credentials_) {
-    if (tryConnect(credential, kReconnectTimeoutMs)) {
-      connectedNow = true;
-      break;
-    }
-  }
+  if (reconnectIndex_ >= credentials_.size()) reconnectIndex_ = 0;
+  const bool connectedNow = tryConnect(credentials_[reconnectIndex_], kReconnectTimeoutMs);
+  reconnectIndex_ = connectedNow ? 0 : (reconnectIndex_ + 1) % credentials_.size();
 
   if (!connectedNow && !accessPointMode_ &&
-      now - disconnectedSince_ >= kRuntimeApFallbackMs) {
+      millis() - disconnectedSince_ >= kRuntimeApFallbackMs) {
     Serial.println("[wifi] Tartosan nincs kapcsolat, beallito AP inditasa");
     startAccessPoint();
   }
@@ -229,20 +280,15 @@ void WifiManager::loop() {
 bool WifiManager::saveCredentials(const String& inputSsid,
                                   const String& inputPassword) {
   String ssid = inputSsid;
-  String password = inputPassword;
   ssid.trim();
-  password.trim();
-  ssid.replace("\r", "");
-  ssid.replace("\n", "");
-  password.replace("\r", "");
-  password.replace("\n", "");
-  if (ssid.isEmpty()) return false;
-
-  File file = filesystem_.open(kCredentialsPath, FILE_WRITE);
-  if (!file) return false;
-  const bool ok = file.println(ssid) && file.println(password);
-  file.close();
-  return ok;
+  if (ssid.isEmpty() || ssid.length() > 32 || ssid.indexOf('\r') >= 0 ||
+      ssid.indexOf('\n') >= 0 || inputPassword.indexOf('\r') >= 0 ||
+      inputPassword.indexOf('\n') >= 0 || inputPassword.length() > 64) return false;
+  std::vector<Network> networks;
+  if (!savedNetworks(networks)) return false;
+  if (networks.empty()) networks.push_back({ssid, inputPassword});
+  else networks[0] = {ssid, inputPassword};
+  return writeCredentials(networks);
 }
 
 bool WifiManager::connected() const {

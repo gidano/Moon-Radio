@@ -17,7 +17,20 @@ class WifiManager {
     waitContext_ = context;
   }
   void loop();
+  static constexpr size_t kMaxNetworks = 5;
+  struct Network {
+    String ssid;
+    String password;
+  };
+  struct NetworkEdit {
+    String ssid;
+    String password;
+    String originalSsid;
+    bool keepPassword{false};
+  };
   bool saveCredentials(const String& ssid, const String& password);
+  bool savedNetworks(std::vector<Network>& networks);
+  bool saveNetworks(const std::array<NetworkEdit, kMaxNetworks>& edits);
 
   bool connected() const;
   bool accessPointMode() const;
@@ -26,12 +39,10 @@ class WifiManager {
   int rssi() const;
 
  private:
-  struct Credential {
-    String ssid;
-    String password;
-  };
+  using Credential = Network;
 
   bool loadCredentials();
+  bool writeCredentials(const std::vector<Credential>& credentials);
   bool findAccessPoint(const String& ssid, std::array<uint8_t, 6>& bssid,
                        int32_t& channel);
   bool tryConnect(const Credential& credential, uint32_t timeoutMs);
@@ -42,6 +53,7 @@ class WifiManager {
   std::vector<Credential> credentials_;
   bool accessPointMode_{false};
   uint32_t lastReconnectAttempt_{0};
+  size_t reconnectIndex_{0};
   uint32_t disconnectedSince_{0};
   mutable bool hasSmoothedRssi_{false};
   mutable int smoothedRssi_{-70};
